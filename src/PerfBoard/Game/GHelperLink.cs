@@ -8,7 +8,7 @@ using PerfBoard.Sensors;
 namespace PerfBoard.Game
 {
     /// <summary>
-    /// 和 G-Helper 的联动：检测到游戏时按热键切到增强模式，游戏退出后恢复基线。
+    /// 和 G-Helper 的联动：按"供电状态 + 是否在玩游戏"算出目标模式，再按热键切过去。
     ///
     /// G-Helper 没有命令行切模式的参数，但它注册了系统级热键（RegisterHotKey）：
     ///   Ctrl + Shift + Alt + F16 = 静音
@@ -16,11 +16,11 @@ namespace PerfBoard.Game
     ///   Ctrl + Shift + Alt + F18 = 增强
     /// 用 SendInput/keybd_event 发这组键即可触发（两边都是管理员权限，已实测可用）。
     ///
-    /// 为什么要"恢复基线"而不是固定切回平衡：用户的基线是按供电状态自动的
-    /// （电池=静音、接电=平衡，G-Helper 自己会记住）。如果这里固定发 F17，
-    /// 拔电打完游戏就会被错误地留在平衡档。所以退出时发一个"恢复到当前供电状态"
-    /// 的信号 —— G-Helper 没有这个热键，改为发 F5/F6 让它自己重算？
-    /// 见下方 Restore()：用读取当前供电状态 + 发对应热键解决。
+    /// 当前约定：
+    ///   电池：平时静音，游戏也静音（保续航）
+    ///   PD/USB-C：平时静音（图书馆），游戏平衡
+    ///   圆口电源：平时平衡，游戏增强
+    /// 退出游戏后回到当前供电状态对应的基线，不能固定发同一个模式。
     /// </summary>
     internal sealed class GHelperLink
     {
@@ -45,11 +45,15 @@ namespace PerfBoard.Game
         private readonly AppConfig _config;
         private readonly HardwareMonitorService _hardware;
 
-        /// <summary>当前是否已经为游戏切到了增强（含待确认状态）。</summary>
-        private bool _boosted;
+        private enum PowerKind { Battery, Usbc, Barrel }
 
-        /// <summary>待切换的目标状态：true=该切增强，false=该恢复基线。null=无变化。</summary>
-        private bool? _pending;
+        private enum TargetMode { Silent, Balanced, Enhanced }
+
+        /// <summary>上一次实际下发的目标模式；null 表示还没初始化，第一次只记录不按键。</summary>
+        private TargetMode? _appliedMode;
+
+        /// <summary>待切换的目标模式；null=无变化。</summary>
+        private TargetMode? _pending;
 
         /// <summary>状态第一次变化的时间，用于防抖。</summary>
         private DateTime _pendingSince = DateTime.MinValue;
@@ -75,50 +79,47 @@ namespace PerfBoard.Game
         public void Update(bool gameDetected, string? source = null)
         {
             // 自动识别的游戏在严格模式下等同于"没检测到"，不切模式也不恢复（保持现状）。
-            // PD / USB-C 充电默认也不切增强：供电能力有限，用户希望游戏继续待在平衡基线。
-            var whitelisted = gameDetected
-                              && (!_config.GHelperRequireWhitelist
-                                  || string.Equals(source, "白名单", StringComparison.Ordinal));
-            var effective = whitelisted
-                            && (_config.GHelperBoostOnUsbc || !_hardware.IsUsbcCharging());
+            var game = gameDetected
+                       && (!_config.GHelperRequireWhitelist
+                           || string.Equals(source, "白名单", StringComparison.Ordinal));
+
+            var power = CurrentPower();
+            var target = TargetFor(power, game);
+
+            // 第一次运行只记下当前应有的模式，避免刚启动就乱按一次热键。
+            if (_appliedMode == null)
+            {
+                _appliedMode = target;
+                _pending = null;
+                return;
+            }
 
             if (!_config.GHelperGameBoost)
             {
-                // 功能关掉时，如果之前切过增强，恢复一次基线再返回
-                if (_boosted)
-                {
-                    RestoreBaseline();
-                    _boosted = false;
-                }
+                // 功能关掉时只回到基线，之后不再干预。
+                target = TargetFor(power, false);
+            }
+
+            if (target == _appliedMode)
+            {
                 _pending = null;
                 return;
             }
 
-            if (effective == _boosted)
+            if (_pending != target)
             {
-                // 状态没变，清掉待确认
-                _pending = null;
-                return;
-            }
-
-            // 状态变了：开始计时（或目标变了就重新计时）
-            if (_pending != effective)
-            {
-                _pending = effective;
+                _pending = target;
                 _pendingSince = DateTime.Now;
                 return;
             }
 
-            // 防抖还没到
             if (DateTime.Now - _pendingSince < TimeSpan.FromSeconds(_config.GHelperDebounceSeconds))
                 return;
 
-            // 冷却期内不重复发（防止来回抖动时狂按热键）
             if (DateTime.Now - _lastSent < TimeSpan.FromSeconds(2))
                 return;
 
-            // G-Helper 没在运行时发热键等于白发（按键丢进虚空）。
-            // 保持 pending 状态，下一秒再试——它启动后自然就收到。
+            // G-Helper 没在运行时发热键等于白发（按键丢进虚空），保持 pending 下一秒再试。
             if (!IsGHelperRunning())
             {
                 if (DateTime.Now - _lastNoGHelperLog > TimeSpan.FromSeconds(30))
@@ -129,34 +130,48 @@ namespace PerfBoard.Game
                 return;
             }
 
-            if (effective)
-            {
-                Send(VK_F18, "增强");
-                _boosted = true;
-            }
-            else
-            {
-                RestoreBaseline();
-                _boosted = false;
-            }
-
+            SendMode(target);
+            _appliedMode = target;
             _lastSent = DateTime.Now;
             _pending = null;
         }
 
-        /// <summary>
-        /// 恢复基线：读当前供电状态，发对应热键。
-        /// 电池 → 静音(F16)，接电 → 平衡(F17)。
-        /// </summary>
-        private void RestoreBaseline()
+        private PowerKind CurrentPower()
         {
-            // GetKeyState(VK_MENU) 等不使用；供电状态用 Windows 公开的 SystemInformation
-            var onBattery = System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus
-                            == System.Windows.Forms.PowerLineStatus.Offline;
-            if (onBattery)
-                Send(VK_F16, "静音（电池基线）");
-            else
-                Send(VK_F17, "平衡（接电基线）");
+            if (_hardware.IsUsbcCharging()) return PowerKind.Usbc;
+            return System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus
+                   == System.Windows.Forms.PowerLineStatus.Offline
+                ? PowerKind.Battery
+                : PowerKind.Barrel;
+        }
+
+        /// <summary>按供电状态和是否在游戏，算出应该处于哪个 G-Helper 模式。</summary>
+        private TargetMode TargetFor(PowerKind power, bool game)
+        {
+            if (!game) return power == PowerKind.Barrel ? TargetMode.Balanced : TargetMode.Silent;
+
+            return power switch
+            {
+                PowerKind.Battery => TargetMode.Silent,
+                PowerKind.Usbc => _config.GHelperBoostOnUsbc ? TargetMode.Enhanced : TargetMode.Balanced,
+                _ => TargetMode.Enhanced
+            };
+        }
+
+        private void SendMode(TargetMode mode)
+        {
+            switch (mode)
+            {
+                case TargetMode.Silent:
+                    Send(VK_F16, "静音");
+                    break;
+                case TargetMode.Balanced:
+                    Send(VK_F17, "平衡");
+                    break;
+                case TargetMode.Enhanced:
+                    Send(VK_F18, "增强");
+                    break;
+            }
         }
 
         /// <summary>G-Helper 在不在跑。热键是系统级注册的，进程不在就没人收。</summary>

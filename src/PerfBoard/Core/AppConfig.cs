@@ -45,7 +45,8 @@ namespace PerfBoard.Core
         public bool ShowPeripherals { get; set; } = true;
 
         /// <summary>
-        /// 检测到游戏时是否自动让 G-Helper 切到增强模式，游戏退出后恢复基线（电池=静音、接电=平衡）。
+        /// 检测到游戏时是否自动让 G-Helper 切模式，退出后恢复基线。
+        /// 基线：电池/PD=静音，圆口=平衡；游戏：电池=静音，PD=平衡，圆口=增强。
         /// 需要 G-Helper 正在运行且没改掉默认热键。默认关，设置里勾上才生效。
         /// </summary>
         public bool GHelperGameBoost { get; set; }

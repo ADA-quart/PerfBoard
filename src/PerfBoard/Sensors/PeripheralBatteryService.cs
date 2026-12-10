@@ -166,23 +166,6 @@ namespace PerfBoard.Sensors
             return result;
         }
 
-        /// <summary>
-        /// 打开 GATT 服务前先验连接状态。GattDeviceService.FromIdAsync 在设备已断开时
-        /// 会卡到 39 秒（实测），必须先确认设备在线，别让它去碰残留节点。
-        /// </summary>
-        private static bool IsBleDeviceConnected(string deviceId)
-        {
-            try
-            {
-                using var device = BluetoothLEDevice.FromIdAsync(deviceId).GetAwaiter().GetResult();
-                return device?.ConnectionStatus == BluetoothConnectionStatus.Connected;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
         /// <summary>后台执行实际读取并更新缓存。整段都在线程池，不占 UI 线程。</summary>
         private void RefreshCache()
         {
@@ -277,7 +260,7 @@ namespace PerfBoard.Sensors
             // 3) GATT 兜底：PnP 没读到、但确实暴露电池服务的 BLE 设备
             try
             {
-                foreach (var reading in ReadGatt())
+                foreach (var reading in ReadGatt(connected))
                 {
                     var key = "gatt:" + reading.Name;
                     if (result.Values.Any(r => r.Name == reading.Name)) continue; // PnP 已覆盖，不重复
@@ -358,7 +341,7 @@ namespace PerfBoard.Sensors
         };
 
         /// <summary>PnP 电量属性偶发读不到时的兜底通路：标准 GATT 电池服务。</summary>
-        private static List<PeripheralBatteryReading> ReadGatt()
+        private static List<PeripheralBatteryReading> ReadGatt(HashSet<string> connectedMacs)
         {
             var result = new List<PeripheralBatteryReading>();
             var selector = GattDeviceService.GetDeviceSelectorFromUuid(GattServiceUuids.Battery);
@@ -369,8 +352,10 @@ namespace PerfBoard.Sensors
                 GattDeviceService? service = null;
                 try
                 {
-                    // 断开的 GATT 节点上 FromIdAsync 会卡到 39 秒，先验连接状态。
-                    if (!IsBleDeviceConnected(info.Id)) continue;
+                    // 千万别对断开的 GATT 服务 ID 调 FromIdAsync：实测会卡 39 秒。
+                    // 直接按 MAC 查前面已经验证过的连接集合即可。
+                    var mac = MacOf(info.Id);
+                    if (mac == null || !connectedMacs.Contains(mac)) continue;
 
                     service = GattDeviceService.FromIdAsync(info.Id).GetAwaiter().GetResult();
                     if (service == null) continue;
