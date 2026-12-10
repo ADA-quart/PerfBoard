@@ -50,6 +50,12 @@ namespace PerfBoard.Core
         /// </summary>
         public bool GHelperGameBoost { get; set; }
 
+        /// <summary>
+        /// PD / USB-C 充电时，游戏联动是否也切到增强。默认关：PD 供电能力有限，
+        /// 游戏继续留在 G-Helper 给 USB-C 设定的基线（用户配置为平衡），避免一进游戏就冲功耗墙。
+        /// </summary>
+        public bool GHelperBoostOnUsbc { get; set; }
+
         /// <summary>G-Helper 联动的防抖秒数：游戏状态稳定超过这么久才切模式，避免窗口切换时来回跳。</summary>
         public int GHelperDebounceSeconds { get; set; } = 3;
 

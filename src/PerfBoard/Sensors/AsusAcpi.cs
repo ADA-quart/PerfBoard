@@ -19,6 +19,11 @@ namespace PerfBoard.Sensors
         private const uint FanCpu = 0x00110013;
         private const uint FanGpu = 0x00110014;
 
+        // G-Helper 的 AsusACPI.ChargerMode：bit0=圆口电源，bit1=USB-C 供电。
+        // 读数 >0 且没有 bit0 时，就是 PD / USB-C 充电。
+        private const uint ChargerMode = 0x0012006C;
+        private const int ChargerBarrel = 0x01;
+
         private readonly IntPtr _handle;
         private bool _gpuFanProbed;
 
@@ -66,6 +71,12 @@ namespace PerfBoard.Sensors
 
             return ToRpm(raw);
         }
+
+        /// <summary>
+        /// 读取当前充电器类型寄存器。G-Helper 用同一个寄存器区分圆口电源和 USB-C/PD。
+        /// 返回 null 表示 ACPI 不可用或机器不支持，调用方应按"不是 USB-C"保守处理。
+        /// </summary>
+        public int? ReadChargerMode() => DeviceGet(ChargerMode);
 
         /// <summary>
         /// 华硕这两个风扇寄存器单位都是 100 RPM。判定规则和 G-Helper 的 GetFan 保持一致：

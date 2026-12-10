@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using PerfBoard.Core;
+using PerfBoard.Sensors;
 
 namespace PerfBoard.Game
 {
@@ -42,6 +43,7 @@ namespace PerfBoard.Game
         #endregion
 
         private readonly AppConfig _config;
+        private readonly HardwareMonitorService _hardware;
 
         /// <summary>当前是否已经为游戏切到了增强（含待确认状态）。</summary>
         private bool _boosted;
@@ -58,9 +60,10 @@ namespace PerfBoard.Game
         /// <summary>上次报告"G-Helper 没运行"的时间，避免每秒刷日志。</summary>
         private DateTime _lastNoGHelperLog = DateTime.MinValue;
 
-        public GHelperLink(AppConfig config)
+        public GHelperLink(AppConfig config, HardwareMonitorService hardware)
         {
             _config = config;
+            _hardware = hardware;
         }
 
         /// <summary>
@@ -71,10 +74,13 @@ namespace PerfBoard.Game
         /// </summary>
         public void Update(bool gameDetected, string? source = null)
         {
-            // 自动识别的游戏在严格模式下等同于"没检测到"，不切模式也不恢复（保持现状）
-            var effective = gameDetected
-                            && (!_config.GHelperRequireWhitelist
-                                || string.Equals(source, "白名单", StringComparison.Ordinal));
+            // 自动识别的游戏在严格模式下等同于"没检测到"，不切模式也不恢复（保持现状）。
+            // PD / USB-C 充电默认也不切增强：供电能力有限，用户希望游戏继续待在平衡基线。
+            var whitelisted = gameDetected
+                              && (!_config.GHelperRequireWhitelist
+                                  || string.Equals(source, "白名单", StringComparison.Ordinal));
+            var effective = whitelisted
+                            && (_config.GHelperBoostOnUsbc || !_hardware.IsUsbcCharging());
 
             if (!_config.GHelperGameBoost)
             {

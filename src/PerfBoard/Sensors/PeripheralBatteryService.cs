@@ -26,8 +26,9 @@ namespace PerfBoard.Sensors
     ///   MAC 地址归并成一个读数，否则鼠标/耳机会重复显示好几条。
     /// - PnP 电量属性偶发读不到（同一台设备连读两次，第二次可能为空），所以保留上次成功读到的
     ///   值做兜底，并标记「缓存」。
-    /// - 断开的设备不显示：GATT 和 PnP 都可能残留上次连接的旧值（实测有鼠标断连 5 天还报 92%），
-    ///   显示出来是误导。在线状态用 WinRT 按 MAC 直接查，和 Windows 设置同源。
+    /// - 断开的设备不显示：GATT 和 PnP 都可能残留上次连接的旧值，而且 BLE 设备即使关机
+    ///   仍会保留 present 节点（AlwaysShowDeviceAsConnected）。必须再用 WinRT 的
+    ///   ConnectionStatus 过滤；但要在后台做，且开 GATT 服务前先验证，避免断开节点卡 39 秒。
     /// - 2.4G 接收器鼠标、PS/2 键盘、USB 有线手柄没有标准电量接口，读不到是正常的，不是故障。
     ///
     /// 读外设比读传感器慢，主线程每 15 秒触发一次，结果缓存给每次采样用。
@@ -107,6 +108,81 @@ namespace PerfBoard.Sensors
             return string.Join(",", slots);
         }
 
+        /// <summary>
+        /// 真正"连着"的蓝牙设备 MAC。PnP 的 present 节点不可靠：BLE 设备配对后
+        /// 即使关机/断开，Windows 也会保留 present 节点（AlwaysShowDeviceAsConnected），
+        /// 还留着上次电量。这里用 WinRT 的连接状态过滤，实测未连接的
+        /// F01-keyboard / BT5.2Mouse / MOONDROP Pudding 都会被排除。
+        /// 只在后台读取线程调用，不占 UI 线程；实测约 0.2~0.4 秒。
+        /// </summary>
+        private static HashSet<string> ConnectedBluetoothMacs()
+        {
+            var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            try
+            {
+                foreach (var info in DeviceInformation.FindAllAsync(BluetoothDevice.GetDeviceSelector())
+                             .GetAwaiter().GetResult())
+                {
+                    try
+                    {
+                        using var device = BluetoothDevice.FromIdAsync(info.Id).GetAwaiter().GetResult();
+                        if (device?.ConnectionStatus == BluetoothConnectionStatus.Connected)
+                            result.Add(device.BluetoothAddress.ToString("X12"));
+                    }
+                    catch
+                    {
+                        // 单个设备查不到就跳过，不能让一台异常设备毁掉整轮读取
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("查询经典蓝牙连接状态失败：" + ex.Message);
+            }
+
+            try
+            {
+                foreach (var info in DeviceInformation.FindAllAsync(BluetoothLEDevice.GetDeviceSelector())
+                             .GetAwaiter().GetResult())
+                {
+                    try
+                    {
+                        using var device = BluetoothLEDevice.FromIdAsync(info.Id).GetAwaiter().GetResult();
+                        if (device?.ConnectionStatus == BluetoothConnectionStatus.Connected)
+                            result.Add(device.BluetoothAddress.ToString("X12"));
+                    }
+                    catch
+                    {
+                        // 同上
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("查询 BLE 连接状态失败：" + ex.Message);
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// 打开 GATT 服务前先验连接状态。GattDeviceService.FromIdAsync 在设备已断开时
+        /// 会卡到 39 秒（实测），必须先确认设备在线，别让它去碰残留节点。
+        /// </summary>
+        private static bool IsBleDeviceConnected(string deviceId)
+        {
+            try
+            {
+                using var device = BluetoothLEDevice.FromIdAsync(deviceId).GetAwaiter().GetResult();
+                return device?.ConnectionStatus == BluetoothConnectionStatus.Connected;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         /// <summary>后台执行实际读取并更新缓存。整段都在线程池，不占 UI 线程。</summary>
         private void RefreshCache()
         {
@@ -143,6 +219,7 @@ namespace PerfBoard.Sensors
         private IReadOnlyList<PeripheralBatteryReading> ReadAsync()
         {
             var result = new Dictionary<string, PeripheralBatteryReading>(); // key = MAC 或设备名
+            var connected = ConnectedBluetoothMacs();
 
             // 1) PnP 属性：BLE + 经典蓝牙耳机
             try
@@ -152,8 +229,9 @@ namespace PerfBoard.Sensors
                     var mac = MacOf(instanceId);
                     if (mac == null) continue;
 
-                    // PnpBatteryReader 已经只枚举 present 节点，这里拿到的就是在线设备。
-                    // 以前还按 MAC 走 WinRT 再查一次连接状态，又慢又会卡，纯属多余。
+                    // present 节点不等于真的连着：BLE 设备配对后即使关机也会留在设备树里，
+                    // 电量还是上次的值。必须用 WinRT 连接状态再过一遍。
+                    if (!connected.Contains(mac)) continue;
 
                     var kind = KindOf(instanceId, name);
                     result[mac] = new PeripheralBatteryReading
@@ -238,13 +316,13 @@ namespace PerfBoard.Sensors
 
             // 保留上次成功读到的值：PnP 属性偶发为空，但设备还在线时不能突然消失。
             // 名字、类型、通路都沿用上次的，界面上才认得出是哪台设备。
-            // 在线判断只认当前 present 的 PnP 节点（毫秒级），不再走 WinRT 按 MAC 查连接状态 ——
-            // 那条路曾卡住 39 秒，而且拔掉设备后旧值会赖着不走。
-            var online = new HashSet<string>(PnpBatteryReader.OnlineIds(), StringComparer.OrdinalIgnoreCase);
+            // 在线判断用 WinRT 的真实连接状态（后台线程里查，约 0.2~0.4 秒）。
+            // 只看 PnP present 节点会让已断开的 BLE 设备赖着不走；
+            // 直接对断开节点开 GATT 服务又会卡 39 秒，所以这里先验连接、再开服务。
             foreach (var (mac, last) in _lastLevels)
             {
                 if (result.ContainsKey(mac)) continue;
-                if (!online.Any(id => string.Equals(MacOf(id), mac, StringComparison.OrdinalIgnoreCase))) continue;
+                if (!connected.Contains(mac)) continue;
                 result[mac] = new PeripheralBatteryReading
                 {
                     Id = mac,
@@ -291,6 +369,9 @@ namespace PerfBoard.Sensors
                 GattDeviceService? service = null;
                 try
                 {
+                    // 断开的 GATT 节点上 FromIdAsync 会卡到 39 秒，先验连接状态。
+                    if (!IsBleDeviceConnected(info.Id)) continue;
+
                     service = GattDeviceService.FromIdAsync(info.Id).GetAwaiter().GetResult();
                     if (service == null) continue;
 

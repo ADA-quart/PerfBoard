@@ -450,6 +450,28 @@ namespace PerfBoard.Sensors
             }
         }
 
+        /// <summary>
+        /// 当前是否在用 PD / USB-C 充电器。判定和 G-Helper 的 ReadPowerSource 一致：
+        /// 先确认 Windows 认为已接电，再读华硕 charger mode；有圆口 bit 就是圆口，
+        /// 否则读数为正即视为 USB-C。读不到时保守返回 false。
+        /// </summary>
+        public bool IsUsbcCharging()
+        {
+            try
+            {
+                if (System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus
+                    != System.Windows.Forms.PowerLineStatus.Online) return false;
+
+                var mode = _asus.ReadChargerMode();
+                return mode > 0 && (mode.Value & 0x01) == 0;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"判断 USB-C 供电失败：{ex.Message}");
+                return false;
+            }
+        }
+
         private static ISensor? Find(IHardware hardware, SensorType? type, params string[] nameContains)
         {
             if (type == null) return null;

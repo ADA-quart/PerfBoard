@@ -64,7 +64,7 @@ namespace PerfBoard
 
             _presentMon = new PresentMonService(PresentMonService.DefaultExecutablePath, _config.ExcludeDroppedFrames);
             _detector = new GameDetector(_config);
-            _gHelperLink = new GHelperLink(_config);
+            _gHelperLink = new GHelperLink(_config, _hardware);
 
             if (args.Contains("--dump-sensors"))
             {

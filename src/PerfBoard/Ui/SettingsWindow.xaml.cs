@@ -51,6 +51,7 @@ namespace PerfBoard.Ui
             ShowFanBatteryCheck.IsChecked = _config.ShowFanBattery;
             ShowPeripheralsCheck.IsChecked = _config.ShowPeripherals;
             GHelperBoostCheck.IsChecked = _config.GHelperGameBoost;
+            GHelperBoostOnUsbcCheck.IsChecked = _config.GHelperBoostOnUsbc;
             GHelperWhitelistOnlyCheck.IsChecked = _config.GHelperRequireWhitelist;
             GHelperDebounceBox.Text = _config.GHelperDebounceSeconds.ToString();
 
@@ -162,6 +163,7 @@ namespace PerfBoard.Ui
             _config.ShowFanBattery = ShowFanBatteryCheck.IsChecked == true;
             _config.ShowPeripherals = ShowPeripheralsCheck.IsChecked == true;
             _config.GHelperGameBoost = GHelperBoostCheck.IsChecked == true;
+            _config.GHelperBoostOnUsbc = GHelperBoostOnUsbcCheck.IsChecked == true;
             _config.GHelperRequireWhitelist = GHelperWhitelistOnlyCheck.IsChecked == true;
             if (int.TryParse(GHelperDebounceBox.Text.Trim(), out var debounce))
                 _config.GHelperDebounceSeconds = debounce;
