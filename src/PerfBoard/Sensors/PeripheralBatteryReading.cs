@@ -9,8 +9,11 @@ namespace PerfBoard.Sensors
         /// <summary>电量百分比。读不到时整个设备不会出现在列表里。</summary>
         public float? Percent { get; set; }
 
-        /// <summary>读数时效：实时 / 缓存。缓存=PnP 属性偶发读空时回退的上次值。</summary>
+        /// <summary>读数时效：实时 / 缓存 / 充电中。缓存=PnP 属性偶发读空时回退的上次值。</summary>
         public string Source { get; set; } = string.Empty;
+
+        /// <summary>手柄插着 USB-C 时为 true：电量为 null，界面上写「充电中」而不是「—」。</summary>
+        public bool Charging { get; set; }
 
         /// <summary>设备类型：keyboard / mouse / headset / gamepad / phone / hid / other。</summary>
         public string Kind { get; set; } = "other";

@@ -34,7 +34,9 @@ namespace PerfBoard.Sensors
     /// </summary>
     public sealed class PeripheralBatteryService : IDisposable
     {
-        private static readonly TimeSpan ReadInterval = TimeSpan.FromSeconds(15);
+        private static readonly TimeSpan ReadInterval = TimeSpan.FromSeconds(4);
+        /// <summary>设备插拔后允许的最短重读间隔：防止刚插入时 PnP 节点还没稳定，连续触发多次读取。</summary>
+        private static readonly TimeSpan RefreshDebounce = TimeSpan.FromMilliseconds(700);
 
         // instance id 里的 MAC。注意服务节点形如 BTHENUM\{0000111E-...-00805F9B34FB}_VID&..._..._AABBCCDDEE01_C00000000，
         // 里面 UUID 尾段 00805F9B34FB 也是 12 位 hex，不能当 MAC。优先取 DEV_XXXX，否则取末尾 _XXXXXXXXXXXX_ 段。
@@ -48,20 +50,28 @@ namespace PerfBoard.Sensors
         private readonly Dictionary<string, PeripheralBatteryReading> _lastLevels = new();
         private readonly YjxBatteryReader _yjx = new();               // 2.4G 公模鼠标
         private DateTime _lastAttempt = DateTime.MinValue;
+        private string _lastNodeSignature = string.Empty;
         private bool _logged;
         private bool _reading;
 
         /// <summary>
         /// 只返回缓存，绝不阻塞调用方（UI 线程）。到点了就后台启一次读取，读完后
         /// 由后台线程写回缓存，下一次 tick 自然就取到新值。外设读取首次约 0.6 秒，
-        /// 绝不能让 UI 线程同步等它 —— 那会让副屏面板每 15 秒顿一下。
+        /// 绝不能让 UI 线程同步等它 —— 那会让副屏面板每几秒顿一下。
+        ///
+        /// 插拔的即时性：每 tick 都算一次「在线 PnP 节点 + 手柄槽位」的签名（纯 cfgmgr32，
+        /// 毫秒级，不读任何属性）。签名一变立刻后台重读，不用等 4 秒常规周期。
         /// </summary>
         public IReadOnlyList<PeripheralBatteryReading> Read()
         {
+            var signature = NodeSignature();
             lock (_gate)
             {
-                if (!_reading && DateTime.Now - _lastAttempt >= ReadInterval)
+                var changed = signature != _lastNodeSignature;
+                var due = DateTime.Now - _lastAttempt >= (changed ? RefreshDebounce : ReadInterval);
+                if (!_reading && due)
                 {
+                    _lastNodeSignature = signature;
                     _lastAttempt = DateTime.Now;
                     _reading = true;
                     // 火后不管：异常与日志都在后台任务里处理，这里不 Wait
@@ -69,6 +79,32 @@ namespace PerfBoard.Sensors
                 }
                 return _cache;
             }
+        }
+
+        /// <summary>
+        /// 设备在线状态的轻量签名：在线蓝牙节点 ID + 手柄槽位。节点插拔后立刻变化，
+        /// 用来取代原来「按 MAC 问 WinRT 连接状态」的做法 —— 那次查询曾卡住 39 秒。
+        /// </summary>
+        private static string NodeSignature()
+        {
+            try
+            {
+                return string.Join("|", PnpBatteryReader.OnlineIds()) + "#" + GamepadSlotSignature();
+            }
+            catch
+            {
+                return string.Empty; // 枚举失败就当没变化，下一轮常规周期兜底
+            }
+        }
+
+        private static string GamepadSlotSignature()
+        {
+            var slots = new List<int>();
+            for (var i = 0; i < 4; i++)
+            {
+                if (GamepadBatteryReader.IsConnected(i)) slots.Add(i);
+            }
+            return string.Join(",", slots);
         }
 
         /// <summary>后台执行实际读取并更新缓存。整段都在线程池，不占 UI 线程。</summary>
@@ -116,8 +152,8 @@ namespace PerfBoard.Sensors
                     var mac = MacOf(instanceId);
                     if (mac == null) continue;
 
-                    // 只显示当前在线的设备。按 MAC 直查不触发蓝牙扫描，很快。
-                    if (!IsConnected(mac, instanceId)) continue;
+                    // PnpBatteryReader 已经只枚举 present 节点，这里拿到的就是在线设备。
+                    // 以前还按 MAC 走 WinRT 再查一次连接状态，又慢又会卡，纯属多余。
 
                     var kind = KindOf(instanceId, name);
                     result[mac] = new PeripheralBatteryReading
@@ -137,10 +173,10 @@ namespace PerfBoard.Sensors
                 Log.Warn("外设电量 PnP 读取失败：" + ex.Message);
             }
 
-            // 2) XInput：无线手柄。电量读不到（插线充电 / 蓝牙连接）也要返回，界面上显示「读不到电量」
+            // 2) XInput：手柄。无线按四档估电量；插 USB-C 标「充电中」；蓝牙连的没数据也照样显示。
             try
             {
-                foreach (var (index, percent) in GamepadBatteryReader.Read())
+                foreach (var (index, percent, charging) in GamepadBatteryReader.Read())
                 {
                     var key = "xinput" + index;
                     result[key] = new PeripheralBatteryReading
@@ -148,7 +184,8 @@ namespace PerfBoard.Sensors
                         Id = key,
                         Name = $"手柄 {index + 1}",
                         Percent = percent,
-                        Source = percent == null ? "无电量" : "实时",
+                        Charging = charging,
+                        Source = charging ? "充电中" : percent == null ? "无电量" : "实时",
                         Kind = "gamepad",
                         Via = "XInput"
                     };
@@ -201,10 +238,13 @@ namespace PerfBoard.Sensors
 
             // 保留上次成功读到的值：PnP 属性偶发为空，但设备还在线时不能突然消失。
             // 名字、类型、通路都沿用上次的，界面上才认得出是哪台设备。
+            // 在线判断只认当前 present 的 PnP 节点（毫秒级），不再走 WinRT 按 MAC 查连接状态 ——
+            // 那条路曾卡住 39 秒，而且拔掉设备后旧值会赖着不走。
+            var online = new HashSet<string>(PnpBatteryReader.OnlineIds(), StringComparer.OrdinalIgnoreCase);
             foreach (var (mac, last) in _lastLevels)
             {
                 if (result.ContainsKey(mac)) continue;
-                if (!IsConnected(mac, null)) continue;
+                if (!online.Any(id => string.Equals(MacOf(id), mac, StringComparison.OrdinalIgnoreCase))) continue;
                 result[mac] = new PeripheralBatteryReading
                 {
                     Id = mac,
@@ -304,37 +344,6 @@ namespace PerfBoard.Sensors
             var reader = DataReader.FromBuffer(result.Value);
             var value = reader.ReadByte();
             return value <= 100 ? value : null;
-        }
-
-        /// <summary>
-        /// 按 MAC 直接查连接状态，和 Windows 设置同源；不按名称扫描，很快。
-        /// 双模设备（如耳机）可能同时在经典和 LE 侧注册，两种都查，任一 Connected 就算在线。
-        /// </summary>
-        private static bool IsConnected(string mac, string? instanceId)
-        {
-            if (!ulong.TryParse(mac, System.Globalization.NumberStyles.HexNumber, null, out var address))
-                return false;
-
-            try
-            {
-                // 用 Task.Run 切到线程池，避免 WinRT 异步在当前 SynchronizationContext 上死锁
-                return Task.Run(async () =>
-                {
-                    using (var le = await BluetoothLEDevice.FromBluetoothAddressAsync(address))
-                    {
-                        if (le?.ConnectionStatus == BluetoothConnectionStatus.Connected) return true;
-                    }
-                    using (var classic = await BluetoothDevice.FromBluetoothAddressAsync(address))
-                    {
-                        return classic?.ConnectionStatus == BluetoothConnectionStatus.Connected;
-                    }
-                }).GetAwaiter().GetResult();
-            }
-            catch (Exception ex)
-            {
-                Log.Warn($"外设电量查询 {mac} 连接状态失败：{ex.Message}");
-                return false;
-            }
         }
 
         private static string? MacOf(string instanceId)

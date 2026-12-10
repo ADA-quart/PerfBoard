@@ -62,6 +62,20 @@ namespace PerfBoard.Sensors
             };
         }
 
+        /// <summary>
+        /// 所有当前在线（present）的蓝牙节点实例 ID。不读任何属性，纯 cfgmgr32 枚举，毫秒级。
+        /// 用来判断设备是否还连着 —— 比 WinRT 的蓝牙连接查询快几个数量级，也不会卡住。
+        /// </summary>
+        public static List<string> OnlineIds()
+        {
+            var result = new List<string>();
+            uint flags = GetIdListFilterEnumerator | GetIdListFilterPresent;
+            foreach (var enumerator in Enumerators)
+                foreach (var id in DeviceIds(enumerator, flags))
+                    result.Add(id.ToUpperInvariant());
+            return result;
+        }
+
         /// <summary>读所有当前在线蓝牙节点的电量，返回 (设备名, 电量, 节点实例 ID)。</summary>
         public static List<(string Name, int Percent, string InstanceId)> Read()
         {

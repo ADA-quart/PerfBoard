@@ -77,7 +77,7 @@ namespace PerfBoard.Preview
             new() { Id = "yjx:2.4G Mouse", Name = "2.4G Mouse",      Percent = 90,  Source = "实时", Kind = "mouse",          Via = "2.4G" },
             new() { Id = "AABBCCDDEE03", Name = "Example Buds", Percent = 100, Source = "实时", Kind = "headset-earbud", Via = "PnP"  },
             new() { Id = "xinput0",      Name = "手柄 1",           Percent = 45,  Source = "实时", Kind = "gamepad",        Via = "XInput" },
-            new() { Id = "xinput1",      Name = "手柄 2",           Percent = null, Source = "无电量", Kind = "gamepad",      Via = "XInput" }
+            new() { Id = "xinput1",      Name = "手柄 2",           Percent = null, Source = "充电中", Charging = true, Kind = "gamepad", Via = "XInput" }
         };
 
         public static FpsSnapshot Fps(int step, bool exact = false)

@@ -385,7 +385,11 @@ namespace PerfBoard.Ui
             Disk.Value2Brush = Palette.White;
 
             Disk.BarVisibility = Visibility.Collapsed;
-            Disk.Note = string.Empty;
+
+            // 读写是全部磁盘合计；温度只有最热那块盘有，标出是哪块，免得两块盘时不知道读数属于谁
+            Disk.Note = string.IsNullOrEmpty(hw.DiskTempName)
+                ? string.Empty
+                : "温度＝" + Fmt.Shorten(hw.DiskTempName, 20);
 
             // 磁盘温度：多块盘取最热的那块
             Disk.Label3 = "温度";
@@ -496,9 +500,10 @@ namespace PerfBoard.Ui
                 vm.Kind = DeviceKinds.Resolve(reading.Name, reading.Kind, PeripheralKindOverrides);
                 vm.KindLabel = DeviceKinds.Label(vm.Kind);
 
-                // 连接方式和「缓存」标记拼成一句；连接方式为空（手柄）时不能留下一个孤零零的分隔点
+                // 连接方式和「缓存」标记拼成一句；手柄插着 USB-C 时标「充电中」（此时没有真实电量读数）
                 var note = ViaLabel(reading.Via);
                 if (reading.Source == "缓存") note = note.Length > 0 ? note + " · 缓存" : "缓存";
+                if (reading.Charging) note = "充电中";
                 vm.Note = note;
 
                 vm.HasPercent = reading.Percent != null;
