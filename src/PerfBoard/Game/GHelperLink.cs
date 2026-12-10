@@ -55,6 +55,9 @@ namespace PerfBoard.Game
         /// <summary>距离上次发热键的时间，避免反复触发。</summary>
         private DateTime _lastSent = DateTime.MinValue;
 
+        /// <summary>上次报告"G-Helper 没运行"的时间，避免每秒刷日志。</summary>
+        private DateTime _lastNoGHelperLog = DateTime.MinValue;
+
         public GHelperLink(AppConfig config)
         {
             _config = config;
@@ -108,6 +111,18 @@ namespace PerfBoard.Game
             if (DateTime.Now - _lastSent < TimeSpan.FromSeconds(2))
                 return;
 
+            // G-Helper 没在运行时发热键等于白发（按键丢进虚空）。
+            // 保持 pending 状态，下一秒再试——它启动后自然就收到。
+            if (!IsGHelperRunning())
+            {
+                if (DateTime.Now - _lastNoGHelperLog > TimeSpan.FromSeconds(30))
+                {
+                    _lastNoGHelperLog = DateTime.Now;
+                    Log.Warn("[G-Helper 联动] G-Helper 没在运行，暂时无法切换模式（会持续重试）");
+                }
+                return;
+            }
+
             if (effective)
             {
                 Send(VK_F18, "增强");
@@ -136,6 +151,25 @@ namespace PerfBoard.Game
                 Send(VK_F16, "静音（电池基线）");
             else
                 Send(VK_F17, "平衡（接电基线）");
+        }
+
+        /// <summary>G-Helper 在不在跑。热键是系统级注册的，进程不在就没人收。</summary>
+        private static bool IsGHelperRunning()
+        {
+            try
+            {
+                foreach (var p in Process.GetProcessesByName("GHelper"))
+                {
+                    // 进程刚起来时热键可能还没注册，看它至少运行了 1 秒
+                    if (DateTime.Now - p.StartTime >= TimeSpan.FromSeconds(1)) return true;
+                }
+            }
+            catch
+            {
+                // 拿不到进程信息（权限）时不要卡住联动，照发
+                return true;
+            }
+            return false;
         }
 
         /// <summary>发 Ctrl+Shift+Alt+Fxx 组合键。</summary>
