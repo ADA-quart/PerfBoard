@@ -21,6 +21,7 @@ namespace PerfBoard
         private HardwareMonitorService _hardware = null!;
         private PresentMonService _presentMon = null!;
         private GameDetector _detector = null!;
+        private GHelperLink? _gHelperLink;
         private OverlayWindow? _overlay;
         private TrayController? _tray;
         private DispatcherTimer? _timer;
@@ -63,6 +64,7 @@ namespace PerfBoard
 
             _presentMon = new PresentMonService(PresentMonService.DefaultExecutablePath, _config.ExcludeDroppedFrames);
             _detector = new GameDetector(_config);
+            _gHelperLink = new GHelperLink(_config);
 
             if (args.Contains("--dump-sensors"))
             {
@@ -99,6 +101,9 @@ namespace PerfBoard
 
                 var hardware = _hardware.Update();
                 var game = _detector.Detect(hardware, DateTime.Now, primary);
+
+                // G-Helper 联动：检测到游戏切增强，退出后恢复基线（开关关着时会自动恢复一次）
+                _gHelperLink?.Update(game != null, game?.Source);
 
                 // 用户主动关掉了面板，或者没有目标显示器，就什么都不显示
                 var show = (game != null || _manualShow) && !_dismissed && target != null;

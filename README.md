@@ -28,6 +28,7 @@ Offline secondary-monitor performance dashboard for Windows — PresentMon FPS, 
 - **外设电量**：蓝牙鼠标 / 键盘 / 耳机、XInput 手柄、2.4G 公模鼠标；按类型显示矢量图标，同名设备自动补短编号，耳机类型可在设置里指定头戴 / 入耳
 - **三种风格**：机舱仪表（`gauge`）、终端字符（`terminal`）、卡片（`card`）
 - **游戏识别**：白名单优先；浏览器、视频 / 音乐播放器永不参与自动识别，看视频不会误判成游戏
+- **G-Helper 联动**（可选）：检测到白名单游戏时自动让 G-Helper 切增强模式，退出后恢复基线；带防抖，误判不会切错
 - **托盘**：开关副屏面板、切换风格、截图保存到桌面、开机自启、打开日志
 
 ## 环境与运行
@@ -71,6 +72,8 @@ dotnet src/PerfBoard.Preview/bin/Release/net8.0-windows/PerfBoard.Preview.dll --
 - `EnableAutoFallback` / `FallbackGpuLoadThreshold`：占满主屏 + 显卡占用超阈值时自动识别为游戏
 - `ShowFps` / `ShowCpu` / `ShowGpu` / `ShowMemory` / `ShowDisk` / `ShowNetwork` / `ShowFanBattery` / `ShowPeripherals`
 - `PeripheralKindOverrides`：设备名 → 类型（`headset-over` / `headset-earbud` / `keyboard` / `mouse` 等）
+- `GHelperGameBoost`：检测到游戏时自动切 G-Helper 增强模式（需 G-Helper 运行中且保留默认热键 Ctrl+Shift+Alt+F16/F17/F18）
+- `GHelperRequireWhitelist`：只认白名单游戏（默认开，防止看视频的误判切错模式）；`GHelperDebounceSeconds`：切换防抖秒数（默认 3）
 
 ## 项目结构
 

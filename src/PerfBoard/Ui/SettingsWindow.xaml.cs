@@ -50,6 +50,9 @@ namespace PerfBoard.Ui
             ShowNetworkCheck.IsChecked = _config.ShowNetwork;
             ShowFanBatteryCheck.IsChecked = _config.ShowFanBattery;
             ShowPeripheralsCheck.IsChecked = _config.ShowPeripherals;
+            GHelperBoostCheck.IsChecked = _config.GHelperGameBoost;
+            GHelperWhitelistOnlyCheck.IsChecked = _config.GHelperRequireWhitelist;
+            GHelperDebounceBox.Text = _config.GHelperDebounceSeconds.ToString();
 
             BuildPeripheralRows();
 
@@ -158,6 +161,10 @@ namespace PerfBoard.Ui
             _config.ShowNetwork = ShowNetworkCheck.IsChecked == true;
             _config.ShowFanBattery = ShowFanBatteryCheck.IsChecked == true;
             _config.ShowPeripherals = ShowPeripheralsCheck.IsChecked == true;
+            _config.GHelperGameBoost = GHelperBoostCheck.IsChecked == true;
+            _config.GHelperRequireWhitelist = GHelperWhitelistOnlyCheck.IsChecked == true;
+            if (int.TryParse(GHelperDebounceBox.Text.Trim(), out var debounce))
+                _config.GHelperDebounceSeconds = debounce;
 
             // 外设类型覆盖：先把这台设备能命中的旧键删掉，再按选择重写，
             // 这样从「头戴耳机」改回「自动」时旧覆盖才会真正消失。

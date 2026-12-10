@@ -67,6 +67,19 @@
         <CheckBox x:Name="ShowPeripheralsCheck" Margin="0,16,0,0"
                   Content="显示无线外设电量（蓝牙鼠标 / 键盘 / 耳机 / 手柄）" />
 
+        <TextBlock Text="G-Helper 联动" FontSize="16" FontWeight="SemiBold" Margin="0,16,0,4" />
+        <CheckBox x:Name="GHelperBoostCheck" Margin="0,0,0,0"
+                  Content="检测到游戏时自动切到增强模式，退出后恢复基线" />
+        <TextBlock Text="需要 G-Helper 正在运行且保留默认热键（Ctrl+Shift+Alt+F16/F17/F18）。基线由 G-Helper 自己按供电状态记住：电池=静音、接电=平衡。"
+                   Foreground="#555" Margin="0,4,0,0" TextWrapping="Wrap" />
+        <CheckBox x:Name="GHelperWhitelistOnlyCheck" Margin="0,4,0,0"
+                  Content="只认白名单里的游戏（推荐：全屏看视频容易被自动识别误判）" />
+        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+          <TextBlock Text="切换前需稳定" VerticalAlignment="Center" Margin="0,0,8,0" />
+          <TextBox x:Name="GHelperDebounceBox" Width="44" TextAlignment="Center" />
+          <TextBlock Text="秒（防抖，避免窗口切换时来回跳）" VerticalAlignment="Center" Margin="8,0,0,0" />
+        </StackPanel>
+
         <TextBlock Text="外设类型" FontSize="16" FontWeight="SemiBold" Margin="0,12,0,4" />
         <TextBlock Text="后端只能从设备名猜类型，耳机尤其猜不准（头戴和入耳长得不一样）。这里选的类型会盖过它的猜测，图标也跟着变。"
                    Foreground="#555" Margin="0,2,0,6" TextWrapping="Wrap" />

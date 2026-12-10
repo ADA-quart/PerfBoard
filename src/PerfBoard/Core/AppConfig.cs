@@ -45,6 +45,21 @@ namespace PerfBoard.Core
         public bool ShowPeripherals { get; set; } = true;
 
         /// <summary>
+        /// 检测到游戏时是否自动让 G-Helper 切到增强模式，游戏退出后恢复基线（电池=静音、接电=平衡）。
+        /// 需要 G-Helper 正在运行且没改掉默认热键。默认关，设置里勾上才生效。
+        /// </summary>
+        public bool GHelperGameBoost { get; set; }
+
+        /// <summary>G-Helper 联动的防抖秒数：游戏状态稳定超过这么久才切模式，避免窗口切换时来回跳。</summary>
+        public int GHelperDebounceSeconds { get; set; } = 3;
+
+        /// <summary>
+        /// 联动只认白名单游戏（推荐开着）。自动识别靠"占满屏+显卡高负载"猜，全屏看视频会误判，
+        /// 那种误判最多让副屏弹出来，不该拿去切性能模式。
+        /// </summary>
+        public bool GHelperRequireWhitelist { get; set; } = true;
+
+        /// <summary>
         /// 外设类型覆盖：设备名 → 类型（keyboard / mouse / headset-over / headset-earbud / gamepad / phone / other）。
         /// 后端只能从名称猜，耳机尤其猜不准；这里指定的类型优先于后端的猜测。
         /// 键先精确匹配，对不上再按「最长的子串」匹配，所以写一部分名字也行。
@@ -160,6 +175,9 @@ namespace PerfBoard.Core
                     "Gaijin.Launcher", "obs64", "WindowsTerminal", "cmd", "powershell"
                 });
             }
+
+            // G-Helper 联动防抖：0~30 秒，太短会来回跳，太长切模式没意义
+            GHelperDebounceSeconds = Math.Clamp(GHelperDebounceSeconds, 0, 30);
 
             // 类型覆盖：键和值都整理一遍，认不出的类型丢弃；同名键去重，免得保存时抛异常
             PeripheralKindOverrides ??= new Dictionary<string, string>();
