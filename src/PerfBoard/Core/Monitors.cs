@@ -66,7 +66,10 @@ namespace PerfBoard.Core
                 {
                     if (!m.IsPrimary) return m;
                 }
-                return all.Count > 1 ? all[1] : all[0];
+                // 没有副屏（拔掉/断开）时绝不能退回主屏：面板是 TOPMOST 全屏置顶的，
+                // 一旦被铺到主屏就会盖住整个桌面，只剩任务栏能点，用户只能强制重启。
+                // 宁可不显示，等副屏插回来再恢复。
+                return null;
             }
 
             if (t.Equals("primary", StringComparison.OrdinalIgnoreCase))

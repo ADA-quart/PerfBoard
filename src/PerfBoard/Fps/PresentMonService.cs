@@ -42,6 +42,8 @@ namespace PerfBoard.Fps
         private int _sampleRows;
         /// <summary>上次启动时刻：PresentMon 秒退时避免每秒重启一遍刷日志。</summary>
         private DateTime _lastStart = DateTime.MinValue;
+        /// <summary>最后一次真正收到数据行的时刻，用来识别"进程活着但采集卡死"的假活状态。</summary>
+        private DateTime _lastDataAt = DateTime.MinValue;
 
         public PresentMonService(string exePath, bool excludeDroppedFrames)
         {
@@ -59,6 +61,22 @@ namespace PerfBoard.Fps
         }
 
         public string CurrentTarget => _target;
+
+        /// <summary>
+        /// 进程还活着但长时间没有任何数据行 = 采集卡死（假活）。
+        /// 这种状态 IsRunning 是 true，旧逻辑不会重启，帧率就一直空白。
+        /// 启动后给 8 秒宽限期（游戏加载时可能暂时没帧）。
+        /// </summary>
+        public bool IsStalled
+        {
+            get
+            {
+                var p = _process;
+                if (p == null || p.HasExited) return false;
+                if (DateTime.Now - _lastStart < TimeSpan.FromSeconds(8)) return false;
+                return DateTime.Now - _lastDataAt > TimeSpan.FromSeconds(8);
+            }
+        }
 
         /// <summary>PresentMon 子进程累计吃掉的 CPU 时间（秒），没在跑时返回 null</summary>
         public double? TryGetCpuSeconds()
@@ -79,7 +97,7 @@ namespace PerfBoard.Fps
         public static string DefaultExecutablePath =>
             Path.Combine(AppContext.BaseDirectory, "presentmon", "PresentMon.exe");
 
-        public void Start(string processName)
+        public void Start(string processName, int processId = 0)
         {
             // 刚启动过还不到 1.5 秒就别重复拉起：如果它秒退了，逐 tick 重启会刷屏。
             // 正常游戏切换不会比这更快，不影响使用。
@@ -106,8 +124,19 @@ namespace PerfBoard.Fps
                 CreateNoWindow = true
             };
 
-            psi.ArgumentList.Add("--process_name");
-            psi.ArgumentList.Add(exeName);
+            // 用 PID 精确匹配：绝区零这类带反作弊的游戏可能以不同完整性级别运行，
+            // PresentMon 权限不足时会把进程名显示成 <unknown>，--process_name 就匹配不到，
+            // 表现为进程活着但 0 输出、帧率一直空白。PID 不受进程名解析影响，优先用它。
+            if (processId > 0)
+            {
+                psi.ArgumentList.Add("--process_id");
+                psi.ArgumentList.Add(processId.ToString(CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                psi.ArgumentList.Add("--process_name");
+                psi.ArgumentList.Add(exeName);
+            }
             psi.ArgumentList.Add("--output_stdout");
             psi.ArgumentList.Add("--no_console_stats");
             psi.ArgumentList.Add("--no_track_gpu");
@@ -133,6 +162,7 @@ namespace PerfBoard.Fps
                     _chains.Clear();
                     _columns = null;
                     _sampleRows = 0;
+                    _lastDataAt = DateTime.Now;
                 }
 
                 _target = exeName;
@@ -351,6 +381,7 @@ namespace PerfBoard.Fps
 
             lock (_sync)
             {
+                _lastDataAt = DateTime.Now;
                 if (_sampleRows < 3)
                 {
                     _sampleRows++;

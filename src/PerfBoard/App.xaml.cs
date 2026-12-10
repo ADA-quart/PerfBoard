@@ -116,11 +116,18 @@ namespace PerfBoard
                 // 面板关着的时候不用抓帧率，省掉一个 PresentMon 进程
                 if (show && game != null)
                 {
-                    // 进程活着且目标没变才不用动。PresentMon 若因为 ETW session 冲突、
-                    // 目标进程退出等原因秒退，IsRunning 会变 false，这里自动重启，
-                    // 否则会出现"检测到游戏但帧率一直空白"。
-                    if (!_presentMon.IsRunning || !IsTracking(game.ProcessName))
-                        _presentMon.Start(game.ProcessName);
+                    // 三种情况都要（重）启动 PresentMon：
+                    //  1. 进程秒退（IsRunning=false）——ETW session 冲突等
+                    //  2. 目标游戏变了
+                    //  3. 假活（进程在但 8 秒没数据）——权限不足导致进程名匹配不到时，
+                    //     PresentMon 会空转不退、也 0 输出，旧逻辑看不出来。
+                    if (_presentMon.IsStalled)
+                    {
+                        Log.Warn("[帧率] PresentMon 采集卡住，自动重启");
+                        _presentMon.Start(game.ProcessName, game.ProcessId);
+                    }
+                    else if (!_presentMon.IsRunning || !IsTracking(game.ProcessName))
+                        _presentMon.Start(game.ProcessName, game.ProcessId);
                 }
                 else if (_presentMon.IsRunning)
                 {
