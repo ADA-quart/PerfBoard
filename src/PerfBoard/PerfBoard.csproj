@@ -25,6 +25,16 @@
     <PackageReference Include="System.Management" Version="8.0.0" />
   </ItemGroup>
 
+  <!--
+    随机崩溃（coreclr.dll c0000005 / exit 0x80131506）是无声的运行时自杀，catch 不住。
+    .NET 8/10 已知 DATAS（按应用规模动态调 GC）+ Server GC 会诱发这类崩溃。
+    这里固定用工作站 GC 并关掉 DATAS，属于低成本规避；若仍崩，需 dump 定位 native 越界来源。
+  -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.Server" Value="false" />
+    <RuntimeHostConfigurationOption Include="System.GC.DynamicAdaptation" Value="false" />
+  </ItemGroup>
+
   <ItemGroup>
     <Content Include="..\..\vendor\presentmon\PresentMon-2.6.1-x64.exe">
       <Link>presentmon\PresentMon.exe</Link>

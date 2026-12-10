@@ -22,7 +22,14 @@ namespace PerfBoard.Fps
             public double TotalMs;
         }
 
-        private const string SessionName = "PerfBoard";
+        /// <summary>
+        /// ETW session 名必须每次唯一。以前固定叫 "PerfBoard"，程序崩溃后残留的同名
+        /// session 会让新 PresentMon 启动即退出（日志：a trace session named "PerfBoard"
+        /// is already running and it will be stopped），表现为帧率一直出不来。
+        /// 带上 PID 和时间戳，避免任何冲突；Stop() 时各自清掉自己的。
+        /// </summary>
+        private static string NewSessionName() =>
+            $"PerfBoard_{Environment.ProcessId}_{DateTime.UtcNow.Ticks & 0xFFFFFFF:X}";
 
         private readonly string _exePath;
         private readonly bool _excludeDroppedFrames;
@@ -33,6 +40,8 @@ namespace PerfBoard.Fps
         private Process? _process;
         private string _target = string.Empty;
         private int _sampleRows;
+        /// <summary>上次启动时刻：PresentMon 秒退时避免每秒重启一遍刷日志。</summary>
+        private DateTime _lastStart = DateTime.MinValue;
 
         public PresentMonService(string exePath, bool excludeDroppedFrames)
         {
@@ -72,6 +81,11 @@ namespace PerfBoard.Fps
 
         public void Start(string processName)
         {
+            // 刚启动过还不到 1.5 秒就别重复拉起：如果它秒退了，逐 tick 重启会刷屏。
+            // 正常游戏切换不会比这更快，不影响使用。
+            if (DateTime.Now - _lastStart < TimeSpan.FromMilliseconds(1500)) return;
+            _lastStart = DateTime.Now;
+
             Stop();
 
             if (!File.Exists(_exePath))
@@ -99,9 +113,10 @@ namespace PerfBoard.Fps
             psi.ArgumentList.Add("--no_track_gpu");
             psi.ArgumentList.Add("--no_track_input");
             psi.ArgumentList.Add("--terminate_on_proc_exit");
-            psi.ArgumentList.Add("--stop_existing_session");
+            // 不要用 --stop_existing_session： PresentMon 遇到同名 session 会"停掉旧的然后自己退出"，
+            // 而不是接管继续跑。改成每次用唯一 session 名，从根上避免冲突。
             psi.ArgumentList.Add("--session_name");
-            psi.ArgumentList.Add(SessionName);
+            psi.ArgumentList.Add(NewSessionName());
             if (_excludeDroppedFrames) psi.ArgumentList.Add("--exclude_dropped");
 
             try

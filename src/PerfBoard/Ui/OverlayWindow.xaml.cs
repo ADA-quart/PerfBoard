@@ -290,8 +290,28 @@ namespace PerfBoard.Ui
             }
         }
 
+        /// <summary>这些卡片是字段，重排时移出再移入、DataContext 只在构造时设一次，不能断开。</summary>
+        private bool IsReusableCard(System.Windows.UIElement child) =>
+            ReferenceEquals(child, _fpsCard) || ReferenceEquals(child, _cpuCard) ||
+            ReferenceEquals(child, _gpuCard) || ReferenceEquals(child, _memoryCard) ||
+            ReferenceEquals(child, _diskCard) || ReferenceEquals(child, _networkCard) ||
+            ReferenceEquals(child, _fanBatteryCard);
+
         private void BuildLayout(bool portrait)
         {
+            // 必须先断开旧视图的 DataContext 再 Clear：GaugeView/TerminalView 每次重排都是 new 的，
+            // 它们的 SetBinding 会挂在 _vm 的属性变更上。若只 Clear 不断开，旧视图仍监听 _vm，
+            // 每秒 Refresh() 广播时 WPF 会往已卸载的视觉树 TransferValue，偶发 AccessViolation
+            // （实测退出游戏时崩溃，栈停在 BindingExpression.TransferValue）。
+            foreach (var item in Stage.Children)
+            {
+                if (item is not System.Windows.FrameworkElement child) continue;
+                // 卡片的 DataContext 在构造时绑定一次、这里复用（只是移出再移入），
+                // 断开就再也回不来了。只断开每次 new 的 gauge/terminal 视图。
+                if (IsReusableCard(child)) continue;
+                child.DataContext = null;
+            }
+
             Stage.Children.Clear();
             Stage.RowDefinitions.Clear();
             Stage.ColumnDefinitions.Clear();
