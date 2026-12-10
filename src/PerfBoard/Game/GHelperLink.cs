@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Threading;
 using PerfBoard.Core;
 using PerfBoard.Sensors;
@@ -20,7 +22,7 @@ namespace PerfBoard.Game
     ///   电池：平时静音，游戏也静音（保续航）
     ///   PD/USB-C：平时静音（图书馆），游戏平衡
     ///   圆口电源：平时平衡，游戏增强
-    /// 退出游戏后回到当前供电状态对应的基线，不能固定发同一个模式。
+    /// 退出游戏后回到"进游戏之前"用户正在用的那一档；如果那档没记录过，才退回供电基线。
     /// </summary>
     internal sealed class GHelperLink
     {
@@ -51,6 +53,12 @@ namespace PerfBoard.Game
 
         /// <summary>上一次实际下发的目标模式；null 表示还没初始化，第一次只记录不按键。</summary>
         private TargetMode? _appliedMode;
+
+        /// <summary>进游戏前用户正在用的模式；游戏退出后原样恢复。</summary>
+        private TargetMode? _preGameMode;
+
+        /// <summary>上一帧是否在游戏里，用来抓"刚开始/刚结束"的边沿。</summary>
+        private bool _gameActive;
 
         /// <summary>待切换的目标模式；null=无变化。</summary>
         private TargetMode? _pending;
@@ -84,7 +92,22 @@ namespace PerfBoard.Game
                            || string.Equals(source, "白名单", StringComparison.Ordinal));
 
             var power = CurrentPower();
-            var target = TargetFor(power, game);
+
+            // 用户可能在 G-Helper 里手动改过模式，读配置文件同步一下，别拿旧状态判断。
+            var current = ReadCurrentMode();
+            if (current != null) _appliedMode = current;
+
+            // 游戏刚开始：记下用户当时正在用的档位。
+            if (game && !_gameActive) _preGameMode = _appliedMode;
+            _gameActive = game;
+
+            // 游戏结束就回原来的档；没有记录过才退回供电基线。
+            var target = game
+                ? TargetFor(power, true)
+                : (_preGameMode ?? TargetFor(power, false));
+
+            if (!_config.GHelperGameBoost)
+                target = _preGameMode ?? TargetFor(power, false);
 
             // 第一次运行只记下当前应有的模式，避免刚启动就乱按一次热键。
             if (_appliedMode == null)
@@ -94,15 +117,10 @@ namespace PerfBoard.Game
                 return;
             }
 
-            if (!_config.GHelperGameBoost)
-            {
-                // 功能关掉时只回到基线，之后不再干预。
-                target = TargetFor(power, false);
-            }
-
             if (target == _appliedMode)
             {
                 _pending = null;
+                if (!game) _preGameMode = null;
                 return;
             }
 
@@ -130,10 +148,12 @@ namespace PerfBoard.Game
                 return;
             }
 
-            SendMode(target);
+            var label = game ? "游戏" : "恢复进游戏前的档位";
+            SendMode(target, label);
             _appliedMode = target;
             _lastSent = DateTime.Now;
             _pending = null;
+            if (!game) _preGameMode = null;
         }
 
         private PowerKind CurrentPower()
@@ -143,6 +163,32 @@ namespace PerfBoard.Game
                    == System.Windows.Forms.PowerLineStatus.Offline
                 ? PowerKind.Battery
                 : PowerKind.Barrel;
+        }
+
+        /// <summary>从 G-Helper 的 config.json 读当前模式（0=平衡，1=增强，2=静音）。</summary>
+        private static TargetMode? ReadCurrentMode()
+        {
+            try
+            {
+                var path = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "GHelper", "config.json");
+                using var doc = JsonDocument.Parse(File.ReadAllText(path));
+                if (!doc.RootElement.TryGetProperty("performance_mode", out var value)
+                    || !value.TryGetInt32(out var mode)) return null;
+
+                return mode switch
+                {
+                    0 => TargetMode.Balanced,
+                    1 => TargetMode.Enhanced,
+                    2 => TargetMode.Silent,
+                    _ => null
+                };
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         /// <summary>按供电状态和是否在游戏，算出应该处于哪个 G-Helper 模式。</summary>
@@ -158,18 +204,18 @@ namespace PerfBoard.Game
             };
         }
 
-        private void SendMode(TargetMode mode)
+        private void SendMode(TargetMode mode, string reason)
         {
             switch (mode)
             {
                 case TargetMode.Silent:
-                    Send(VK_F16, "静音");
+                    Send(VK_F16, $"静音（{reason}）");
                     break;
                 case TargetMode.Balanced:
-                    Send(VK_F17, "平衡");
+                    Send(VK_F17, $"平衡（{reason}）");
                     break;
                 case TargetMode.Enhanced:
-                    Send(VK_F18, "增强");
+                    Send(VK_F18, $"增强（{reason}）");
                     break;
             }
         }
