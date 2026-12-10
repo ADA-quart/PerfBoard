@@ -33,6 +33,13 @@ namespace PerfBoard.Ui
 
         private readonly DispatcherTimer _keepAlive;
 
+        /// <summary>
+        /// 窗口是否被系统关闭过。拔掉副屏（USB 供电）时 Windows 会强制关闭跨屏窗口，
+        /// 之后任何 Show/ApplyBounds 都会抛 "after a Window has closed"，
+        /// 那条异常曾连带干掉整个进程。这里自己记状态，closed 之后一律跳过操作。
+        /// </summary>
+        public bool HasBeenClosed { get; private set; }
+
         private TerminalView? _terminal;
         private MonitorInfo? _monitor;
         private string _appliedSignature = string.Empty;
@@ -55,12 +62,29 @@ namespace PerfBoard.Ui
 
             // 有些程序会把窗口挤走，隔一会儿重新贴回目标显示器
             _keepAlive = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-            _keepAlive.Tick += (_, _) => ApplyBounds();
+            _keepAlive.Tick += OnKeepAlive;
             _keepAlive.Start();
+
+            Closed += (_, _) =>
+            {
+                HasBeenClosed = true;
+                _keepAlive.Stop();
+                Log.Warn("[副屏面板] 窗口被关闭（多半是副屏断开/拔电），主循环会重建");
+            };
+        }
+
+        /// <summary>定时器回调加保护：任何异常都不能冒泡到 Dispatcher，否则会杀掉整个应用。</summary>
+        private void OnKeepAlive(object? sender, EventArgs e)
+        {
+            if (HasBeenClosed) return;
+            try { ApplyBounds(); }
+            catch (Exception ex) { Log.Warn($"[副屏面板] 保位失败：{ex.Message}"); }
         }
 
         public void Update(HardwareSnapshot hardware, FpsSnapshot fps, DetectionResult? game, bool manualShow, int refreshMs)
         {
+            if (HasBeenClosed) return;
+
             // 设置里改了外设类型之后，下一次刷新就要生效，不用重新排版
             _vm.PeripheralKindOverrides = _config.PeripheralKindOverrides;
             _vm.Update(hardware, fps, game, manualShow, refreshMs);
@@ -99,6 +123,7 @@ namespace PerfBoard.Ui
 
         internal void ApplyMonitor(MonitorInfo monitor)
         {
+            if (HasBeenClosed) return;
             _monitor = monitor;
 
             if (monitor.Signature == _appliedSignature)
@@ -131,12 +156,14 @@ namespace PerfBoard.Ui
 
         public void ShowOverlay()
         {
+            if (HasBeenClosed) return;
             if (!IsVisible) Show();
             ApplyBounds();
         }
 
         public void HideOverlay()
         {
+            if (HasBeenClosed) return;
             if (IsVisible) Hide();
         }
 

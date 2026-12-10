@@ -125,6 +125,14 @@ namespace PerfBoard
 
                 var fps = _presentMon.GetSnapshot();
 
+                // 副屏断开（拔电）时 Windows 会强制关闭跨屏窗口。旧实例已经废了，
+                // 重建一个，等副屏插回来就能继续显示；不重建的话面板永久消失。
+                if (_overlay?.HasBeenClosed == true)
+                {
+                    _overlay = new OverlayWindow(_config);
+                    Log.Info("[副屏面板] 已重建窗口实例");
+                }
+
                 if (target == null)
                 {
                     if (DateTime.Now - _lastNoTargetWarn > TimeSpan.FromMinutes(1))
