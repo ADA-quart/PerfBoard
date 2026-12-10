@@ -72,6 +72,12 @@ namespace PerfBoard.Game
         /// <summary>上次报告"G-Helper 没运行"的时间，避免每秒刷日志。</summary>
         private DateTime _lastNoGHelperLog = DateTime.MinValue;
 
+        /// <summary>上次探测到的 G-Helper 可执行文件全路径，自愈时用它拉起。</summary>
+        private string? _ghelperExePath;
+
+        /// <summary>上次尝试拉起 G-Helper 的时间，30 秒内不重复，避免反复重启。</summary>
+        private DateTime _lastRelaunch = DateTime.MinValue;
+
         public GHelperLink(AppConfig config, HardwareMonitorService hardware)
         {
             _config = config;
@@ -138,6 +144,7 @@ namespace PerfBoard.Game
                 return;
 
             // G-Helper 没在运行时发热键等于白发（按键丢进虚空），保持 pending 下一秒再试。
+            // 如果开着自愈，顺手把它拉起来——G-Helper 掉了以后联动等于失效。
             if (!IsGHelperRunning())
             {
                 if (DateTime.Now - _lastNoGHelperLog > TimeSpan.FromSeconds(30))
@@ -145,6 +152,8 @@ namespace PerfBoard.Game
                     _lastNoGHelperLog = DateTime.Now;
                     Log.Warn("[G-Helper 联动] G-Helper 没在运行，暂时无法切换模式（会持续重试）");
                 }
+                if (_config.GHelperAutoRestart)
+                    TryRelaunchGHelper();
                 return;
             }
 
@@ -221,22 +230,74 @@ namespace PerfBoard.Game
         }
 
         /// <summary>G-Helper 在不在跑。热键是系统级注册的，进程不在就没人收。</summary>
-        private static bool IsGHelperRunning()
+        private bool IsGHelperRunning()
         {
             try
             {
-                foreach (var p in Process.GetProcessesByName("GHelper"))
+                var processes = Process.GetProcessesByName("GHelper");
+                if (processes.Length == 0) return false;
+
+                // 进程活着时记住 exe 全路径，掉了以后靠它拉起。只在还没记到时取一次。
+                if (_ghelperExePath == null)
                 {
-                    // 进程刚起来时热键可能还没注册，看它至少运行了 1 秒
-                    if (DateTime.Now - p.StartTime >= TimeSpan.FromSeconds(1)) return true;
+                    try
+                    {
+                        var path = processes[0].MainModule?.FileName;
+                        if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                            _ghelperExePath = path;
+                    }
+                    catch
+                    {
+                        // 权限不足或进程正在退出，下次再取
+                    }
                 }
+
+                // 进程刚起来时热键可能还没注册，看它至少运行了 1 秒
+                return DateTime.Now - processes[0].StartTime >= TimeSpan.FromSeconds(1);
             }
             catch
             {
                 // 拿不到进程信息（权限）时不要卡住联动，照发
                 return true;
             }
-            return false;
+        }
+
+        /// <summary>
+        /// G-Helper 掉了以后自动拉起。带 30 秒冷却，避免启动失败时每秒重启一遍。
+        /// 没记到路径时试几个常见安装位置。
+        /// </summary>
+        private void TryRelaunchGHelper()
+        {
+            if (DateTime.Now - _lastRelaunch < TimeSpan.FromSeconds(30)) return;
+            _lastRelaunch = DateTime.Now;
+
+            var exe = _ghelperExePath;
+            if (exe == null || !File.Exists(exe))
+            {
+                var candidates = new[]
+                {
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "GHelper", "GHelper.exe"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "GHelper", "GHelper.exe"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GHelper", "GHelper.exe"),
+                };
+                exe = Array.Find(candidates, File.Exists);
+            }
+
+            if (exe == null)
+            {
+                Log.Warn("[G-Helper 联动] 想自愈但找不到 G-Helper.exe，请确认它的安装位置");
+                return;
+            }
+
+            try
+            {
+                Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true });
+                Log.Warn($"[G-Helper 联动] G-Helper 未运行，已自动拉起：{exe}");
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"[G-Helper 联动] 自动拉起 G-Helper 失败：{ex.Message}");
+            }
         }
 
         /// <summary>发 Ctrl+Shift+Alt+Fxx 组合键。</summary>

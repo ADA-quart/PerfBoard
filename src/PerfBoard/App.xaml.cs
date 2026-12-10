@@ -22,6 +22,7 @@ namespace PerfBoard
         private PresentMonService _presentMon = null!;
         private GameDetector _detector = null!;
         private GHelperLink? _gHelperLink;
+        private GHelperWatch? _gHelperWatch;
         private OverlayWindow? _overlay;
         private TrayController? _tray;
         private DispatcherTimer? _timer;
@@ -65,6 +66,10 @@ namespace PerfBoard
             _presentMon = new PresentMonService(PresentMonService.DefaultExecutablePath, _config.ExcludeDroppedFrames);
             _detector = new GameDetector(_config);
             _gHelperLink = new GHelperLink(_config, _hardware);
+
+            // G-Helper 进程监控：记录启动/退出和退出码，排查"为什么会挂"。常驻，不依赖游戏状态。
+            _gHelperWatch = new GHelperWatch();
+            _gHelperWatch.Start();
 
             if (args.Contains("--dump-sensors"))
             {
@@ -253,6 +258,7 @@ namespace PerfBoard
             {
                 _presentMon?.Stop();
                 _hardware?.Dispose();
+                _gHelperWatch?.Dispose();
                 _tray?.Dispose();
             }
             catch

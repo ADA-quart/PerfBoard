@@ -53,6 +53,7 @@ namespace PerfBoard.Ui
             GHelperBoostCheck.IsChecked = _config.GHelperGameBoost;
             GHelperBoostOnUsbcCheck.IsChecked = _config.GHelperBoostOnUsbc;
             GHelperWhitelistOnlyCheck.IsChecked = _config.GHelperRequireWhitelist;
+            GHelperAutoRestartCheck.IsChecked = _config.GHelperAutoRestart;
             GHelperDebounceBox.Text = _config.GHelperDebounceSeconds.ToString();
 
             BuildPeripheralRows();
@@ -165,6 +166,7 @@ namespace PerfBoard.Ui
             _config.GHelperGameBoost = GHelperBoostCheck.IsChecked == true;
             _config.GHelperBoostOnUsbc = GHelperBoostOnUsbcCheck.IsChecked == true;
             _config.GHelperRequireWhitelist = GHelperWhitelistOnlyCheck.IsChecked == true;
+            _config.GHelperAutoRestart = GHelperAutoRestartCheck.IsChecked == true;
             if (int.TryParse(GHelperDebounceBox.Text.Trim(), out var debounce))
                 _config.GHelperDebounceSeconds = debounce;
 

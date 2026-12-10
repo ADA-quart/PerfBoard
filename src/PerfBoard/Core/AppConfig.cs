@@ -67,6 +67,12 @@ namespace PerfBoard.Core
         public bool GHelperRequireWhitelist { get; set; } = true;
 
         /// <summary>
+        /// G-Helper 意外退出时是否自动拉起。仅当确实需要切换模式、且进程不在时尝试；
+        /// 带冷却避免反复重启。默认开——G-Helper 掉了以后热键会丢进虚空，联动等于失效。
+        /// </summary>
+        public bool GHelperAutoRestart { get; set; } = true;
+
+        /// <summary>
         /// 外设类型覆盖：设备名 → 类型（keyboard / mouse / headset-over / headset-earbud / gamepad / phone / other）。
         /// 后端只能从名称猜，耳机尤其猜不准；这里指定的类型优先于后端的猜测。
         /// 键先精确匹配，对不上再按「最长的子串」匹配，所以写一部分名字也行。
