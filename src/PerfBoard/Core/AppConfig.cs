@@ -1,0 +1,195 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+
+namespace PerfBoard.Core
+{
+    public sealed class AppConfig
+    {
+        /// <summary>副屏选择：secondary=第一块非主屏，primary=主屏，数字=第几块屏(0起)，或直接写设备名如 \\.\DISPLAY2</summary>
+        public string TargetMonitor { get; set; } = "secondary";
+
+        /// <summary>界面刷新间隔（毫秒）</summary>
+        public int RefreshIntervalMs { get; set; } = 1000;
+
+        /// <summary>游戏进程白名单（不带 .exe 也能匹配）</summary>
+        public List<string> Whitelist { get; set; } = new();
+
+        /// <summary>白名单没命中时，是否把"占满主屏且显卡高负载"的程序当成游戏</summary>
+        public bool EnableAutoFallback { get; set; } = true;
+
+        /// <summary>自动兜底要求的显卡占用率（%）</summary>
+        public double FallbackGpuLoadThreshold { get; set; } = 40;
+
+        /// <summary>游戏进程消失后，副屏窗口保留多少秒再关闭</summary>
+        public int GraceSeconds { get; set; } = 3;
+
+        /// <summary>自动兜底时忽略的进程</summary>
+        public List<string> Blocklist { get; set; } = new();
+
+        /// <summary>是否剔除被丢弃的帧（只统计真正显示出来的帧）</summary>
+        public bool ExcludeDroppedFrames { get; set; } = true;
+
+        public bool ShowFps { get; set; } = true;
+        public bool ShowCpu { get; set; } = true;
+        public bool ShowGpu { get; set; } = true;
+        public bool ShowMemory { get; set; } = true;
+        public bool ShowDisk { get; set; } = true;
+        public bool ShowNetwork { get; set; } = true;
+        public bool ShowFanBattery { get; set; } = true;
+
+        /// <summary>是否显示无线外设（蓝牙鼠标/键盘/耳机/手柄）的电量</summary>
+        public bool ShowPeripherals { get; set; } = true;
+
+        /// <summary>
+        /// 外设类型覆盖：设备名 → 类型（keyboard / mouse / headset-over / headset-earbud / gamepad / phone / other）。
+        /// 后端只能从名称猜，耳机尤其猜不准；这里指定的类型优先于后端的猜测。
+        /// 键先精确匹配，对不上再按「最长的子串」匹配，所以写一部分名字也行。
+        /// </summary>
+        public Dictionary<string, string> PeripheralKindOverrides { get; set; } = new();
+
+        /// <summary>面板风格：gauge=机舱仪表，terminal=终端字符，card=卡片</summary>
+        public string Style { get; set; } = "gauge";
+
+        /// <summary>调试用：把舞台底色刷成白色。面板本身是纯黑底，黑边看不出来；白底能一眼看出窗口有没有铺满屏幕。</summary>
+        public bool DebugWhiteBackground { get; set; }
+
+        public string AutostartTaskName { get; set; } = "PerfBoard";
+
+        private static readonly JsonSerializerOptions ReadOptions = new()
+        {
+            PropertyNameCaseInsensitive = true,
+            ReadCommentHandling = JsonCommentHandling.Skip,
+            AllowTrailingCommas = true
+        };
+
+        private static readonly JsonSerializerOptions WriteOptions = new()
+        {
+            WriteIndented = true,
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        };
+
+        public static string DefaultPath =>
+            Path.Combine(AppContext.BaseDirectory, "config.json");
+
+        public static AppConfig Load(string? path = null)
+        {
+            path ??= DefaultPath;
+            AppConfig config;
+            try
+            {
+                if (File.Exists(path))
+                {
+                    var json = File.ReadAllText(path);
+                    config = JsonSerializer.Deserialize<AppConfig>(json, ReadOptions) ?? new AppConfig();
+                }
+                else
+                {
+                    config = new AppConfig();
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"读取配置失败，使用默认配置：{path}", ex);
+                config = new AppConfig();
+            }
+
+            config.Normalize();
+            return config;
+        }
+
+        public void Save(string? path = null)
+        {
+            path ??= DefaultPath;
+            try
+            {
+                File.WriteAllText(path, JsonSerializer.Serialize(this, WriteOptions));
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"保存配置失败：{path}", ex);
+            }
+        }
+
+        /// <summary>外设类型覆盖里允许出现的类型。写错的值直接丢掉，免得界面拿到一个不认识的图标。</summary>
+        public static readonly string[] KnownPeripheralKinds =
+        {
+            "keyboard", "mouse", "headset-over", "headset-earbud", "gamepad", "phone", "other"
+        };
+
+        public void Normalize()
+        {
+            Whitelist = Whitelist
+                .Select(NormalizeProcessName)
+                .Where(s => s.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            Blocklist = Blocklist
+                .Select(NormalizeProcessName)
+                .Where(s => s.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (Whitelist.Count == 0)
+            {
+                Whitelist.AddRange(new[]
+                {
+                    "ZenlessZoneZero",
+                    "aces",
+                    "aces_BE",
+                    "YuanShen",
+                    "GenshinImpact",
+                    "StarRail",
+                    "WutheringWaves",
+                    "b1-Win64-Shipping"
+                });
+            }
+
+            if (Blocklist.Count == 0)
+            {
+                Blocklist.AddRange(new[]
+                {
+                    "explorer", "PerfBoard", "dwm", "SearchHost", "StartMenuExperienceHost",
+                    "ShellExperienceHost", "TextInputHost", "ApplicationFrameHost",
+                    "chrome", "msedge", "firefox", "QQ", "WeChat", "Weixin",
+                    "steam", "steamwebhelper", "EpicGamesLauncher", "HoYoPlay",
+                    "Gaijin.Launcher", "obs64", "WindowsTerminal", "cmd", "powershell"
+                });
+            }
+
+            // 类型覆盖：键和值都整理一遍，认不出的类型丢弃；同名键去重，免得保存时抛异常
+            PeripheralKindOverrides ??= new Dictionary<string, string>();
+            PeripheralKindOverrides = PeripheralKindOverrides
+                .Where(pair => !string.IsNullOrWhiteSpace(pair.Key)
+                               && KnownPeripheralKinds.Contains(pair.Value, StringComparer.OrdinalIgnoreCase))
+                .GroupBy(pair => pair.Key.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key,
+                    group => group.First().Value.Trim().ToLowerInvariant(),
+                    StringComparer.OrdinalIgnoreCase);
+
+            if (RefreshIntervalMs < 250) RefreshIntervalMs = 250;
+            if (RefreshIntervalMs > 5000) RefreshIntervalMs = 5000;
+            if (GraceSeconds < 0) GraceSeconds = 0;
+            if (FallbackGpuLoadThreshold < 0) FallbackGpuLoadThreshold = 0;
+            if (FallbackGpuLoadThreshold > 100) FallbackGpuLoadThreshold = 100;
+            if (string.IsNullOrWhiteSpace(AutostartTaskName)) AutostartTaskName = "PerfBoard";
+            if (string.IsNullOrWhiteSpace(TargetMonitor)) TargetMonitor = "secondary";
+            if (Style is not ("gauge" or "terminal" or "card")) Style = "gauge";
+        }
+
+        /// <summary>去掉 .exe 后缀并转小写，和 PresentMon / 进程名的比较口径保持一致</summary>
+        public static string NormalizeProcessName(string name)
+        {
+            var s = name.Trim();
+            if (s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                s = s[..^4];
+            }
+            return s.ToLowerInvariant();
+        }
+    }
+}

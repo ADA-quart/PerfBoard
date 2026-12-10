@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>PerfBoard.Preview</AssemblyName>
+    <RootNamespace>PerfBoard.Preview</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <!--
+    预览器直接链接主程序的界面源码，不引用任何 NuGet 包，也不申请管理员权限。
+    好处：主程序界面怎么改，预览图就跟着怎么变，永远不会对不上。
+  -->
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="Mock.cs" />
+    <Compile Include="IconSheet.cs" />
+    <Compile Include="DetectionResult.cs" />
+
+    <Compile Include="..\PerfBoard\Core\AppConfig.cs" Link="Core\AppConfig.cs" />
+    <Compile Include="..\PerfBoard\Core\Fmt.cs" Link="Core\Fmt.cs" />
+    <Compile Include="..\PerfBoard\Core\HistoryBuffer.cs" Link="Core\HistoryBuffer.cs" />
+    <Compile Include="..\PerfBoard\Core\Log.cs" Link="Core\Log.cs" />
+    <Compile Include="..\PerfBoard\Core\Palette.cs" Link="Core\Palette.cs" />
+
+    <Compile Include="..\PerfBoard\Fps\FpsSnapshot.cs" Link="Fps\FpsSnapshot.cs" />
+    <Compile Include="..\PerfBoard\Sensors\HardwareSnapshot.cs" Link="Sensors\HardwareSnapshot.cs" />
+    <Compile Include="..\PerfBoard\Sensors\PeripheralBatteryReading.cs" Link="Sensors\PeripheralBatteryReading.cs" />
+
+    <Compile Include="..\PerfBoard\Ui\ArcGauge.cs" Link="Ui\ArcGauge.cs" />
+    <Compile Include="..\PerfBoard\Ui\BarControl.cs" Link="Ui\BarControl.cs" />
+    <Compile Include="..\PerfBoard\Ui\DeviceIcon.cs" Link="Ui\DeviceIcon.cs" />
+    <Compile Include="..\PerfBoard\Ui\GaugeView.cs" Link="Ui\GaugeView.cs" />
+    <Compile Include="..\PerfBoard\Ui\HudBackdrop.cs" Link="Ui\HudBackdrop.cs" />
+    <Compile Include="..\PerfBoard\Ui\NotifyObject.cs" Link="Ui\NotifyObject.cs" />
+    <Compile Include="..\PerfBoard\Ui\PeripheralPanel.cs" Link="Ui\PeripheralPanel.cs" />
+    <Compile Include="..\PerfBoard\Ui\Sparkline.cs" Link="Ui\Sparkline.cs" />
+    <Compile Include="..\PerfBoard\Ui\StringEmptyToVisibilityConverter.cs" Link="Ui\StringEmptyToVisibilityConverter.cs" />
+    <Compile Include="..\PerfBoard\Ui\TerminalView.cs" Link="Ui\TerminalView.cs" />
+    <Compile Include="..\PerfBoard\Ui\ViewModels.cs" Link="Ui\ViewModels.cs" />
+  </ItemGroup>
+
+</Project>

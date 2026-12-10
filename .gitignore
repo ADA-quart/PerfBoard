@@ -1,0 +1,23 @@
+# 构建产物
+bin/
+obj/
+*.user
+
+# 发布产物：175MB 的自包含运行时，不进源码仓库。
+# 构建方法见 README.md；协议文本在仓库根目录的 licenses/ 里。
+dist/
+
+# 临时区：发布副本、调试图、下载包、逆向工具链
+# 注意：.tmp/publish 是 update.bat 的源，需保留时不加入版本控制即可
+.tmp/
+
+# 运行时输出
+preview.png
+*.log
+
+# 系统
+Thumbs.db
+Desktop.ini
+
+# WorkBuddy 会话数据（日志/备忘，不是项目源码）
+.workbuddy/

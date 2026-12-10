@@ -1,0 +1,86 @@
+<Window x:Class="PerfBoard.Ui.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="PerfBoard 设置"
+        Width="640"
+        Height="700"
+        WindowStartupLocation="CenterScreen"
+        Background="#F5F6F8">
+  <Grid Margin="20">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+      <StackPanel Margin="0,0,10,0">
+
+        <TextBlock Text="游戏白名单" FontSize="16" FontWeight="SemiBold" />
+        <TextBlock Text="每行一个进程名，带不带 .exe 都可以。命中后副屏立刻显示。" Foreground="#555" Margin="0,2,0,6" TextWrapping="Wrap" />
+        <TextBox x:Name="WhitelistBox" Height="110" AcceptsReturn="True" TextWrapping="NoWrap"
+                 VerticalScrollBarVisibility="Auto" FontFamily="Consolas" />
+
+        <CheckBox x:Name="FallbackCheck" Margin="0,14,0,0"
+                  Content="白名单没命中时，把「占满主屏 + 显卡高负载」的程序当成游戏" />
+        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+          <TextBlock Text="显卡占用阈值" VerticalAlignment="Center" />
+          <Slider x:Name="ThresholdSlider" Minimum="0" Maximum="100" Width="280" Margin="14,0,10,0"
+                  ValueChanged="ThresholdSlider_ValueChanged" />
+          <TextBlock x:Name="ThresholdLabel" VerticalAlignment="Center" Width="50" />
+        </StackPanel>
+
+        <TextBlock Text="目标显示器" FontSize="16" FontWeight="SemiBold" Margin="0,16,0,4" />
+        <ComboBox x:Name="MonitorBox" />
+
+        <TextBlock Text="刷新间隔" FontSize="16" FontWeight="SemiBold" Margin="0,16,0,4" />
+        <ComboBox x:Name="RefreshBox">
+          <ComboBoxItem Content="0.5 秒" Tag="500" />
+          <ComboBoxItem Content="1 秒" Tag="1000" />
+          <ComboBoxItem Content="2 秒" Tag="2000" />
+        </ComboBox>
+
+        <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
+          <TextBlock Text="游戏退出后保留秒数" VerticalAlignment="Center" />
+          <TextBox x:Name="GraceBox" Width="60" Margin="12,0,0,0" />
+        </StackPanel>
+
+        <CheckBox x:Name="ExcludeDroppedCheck" Margin="0,12,0,0"
+                  Content="只统计真正显示出来的帧（剔除被丢弃的帧）" />
+
+        <TextBlock Text="显示哪些卡片" FontSize="16" FontWeight="SemiBold" Margin="0,16,0,6" />
+        <WrapPanel>
+          <CheckBox x:Name="ShowFpsCheck" Content="帧率" Margin="0,0,18,6" />
+          <CheckBox x:Name="ShowCpuCheck" Content="CPU" Margin="0,0,18,6" />
+          <CheckBox x:Name="ShowGpuCheck" Content="显卡" Margin="0,0,18,6" />
+          <CheckBox x:Name="ShowMemoryCheck" Content="内存" Margin="0,0,18,6" />
+          <CheckBox x:Name="ShowDiskCheck" Content="磁盘" Margin="0,0,18,6" />
+          <CheckBox x:Name="ShowNetworkCheck" Content="网络" Margin="0,0,18,6" />
+          <CheckBox x:Name="ShowFanBatteryCheck" Content="风扇/电池" Margin="0,0,18,6" />
+        </WrapPanel>
+
+        <TextBlock Text="自动兜底时忽略的进程" FontSize="16" FontWeight="SemiBold" Margin="0,12,0,4" />
+        <TextBox x:Name="BlocklistBox" Height="90" AcceptsReturn="True" TextWrapping="NoWrap"
+                 VerticalScrollBarVisibility="Auto" FontFamily="Consolas" />
+        <TextBlock Text="浏览器、视频和音乐播放器已经写死在里面，永远不会被自动识别成游戏，不用自己加。"
+                   Foreground="#555" Margin="0,4,0,0" TextWrapping="Wrap" />
+
+        <CheckBox x:Name="ShowPeripheralsCheck" Margin="0,16,0,0"
+                  Content="显示无线外设电量（蓝牙鼠标 / 键盘 / 耳机 / 手柄）" />
+
+        <TextBlock Text="外设类型" FontSize="16" FontWeight="SemiBold" Margin="0,12,0,4" />
+        <TextBlock Text="后端只能从设备名猜类型，耳机尤其猜不准（头戴和入耳长得不一样）。这里选的类型会盖过它的猜测，图标也跟着变。"
+                   Foreground="#555" Margin="0,2,0,6" TextWrapping="Wrap" />
+        <StackPanel x:Name="PeripheralBox" />
+
+        <CheckBox x:Name="AutostartCheck" Margin="0,14,0,0"
+                  Content="开机自启（用计划任务以最高权限启动，不弹 UAC）" />
+
+      </StackPanel>
+    </ScrollViewer>
+
+    <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+      <Button Content="取消" Width="90" Height="32" Margin="0,0,10,0" Click="Cancel_Click" />
+      <Button Content="保存" Width="90" Height="32" Click="Save_Click" />
+    </StackPanel>
+  </Grid>
+</Window>
