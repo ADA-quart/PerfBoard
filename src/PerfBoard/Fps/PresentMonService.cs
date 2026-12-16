@@ -23,13 +23,12 @@ namespace PerfBoard.Fps
         }
 
         /// <summary>
-        /// ETW session 名必须每次唯一。以前固定叫 "PerfBoard"，程序崩溃后残留的同名
-        /// session 会让新 PresentMon 启动即退出（日志：a trace session named "PerfBoard"
-        /// is already running and it will be stopped），表现为帧率一直出不来。
-        /// 带上 PID 和时间戳，避免任何冲突；Stop() 时各自清掉自己的。
+        /// ETW session 用固定名。曾用"每次唯一名"，但进程被强杀时 ETW session 来不及
+        /// 注销，每次失败都残留一个不同名字的 session，累积占满系统 ETW 资源（error 1450），
+        /// 反而彻底起不来。固定名配合 --stop_existing_session，让每次启动先清掉上次残留，
+        /// PresentMon 停掉旧 session 后自己退出，由上层重启循环接管第二次启动即可成功。
         /// </summary>
-        private static string NewSessionName() =>
-            $"PerfBoard_{Environment.ProcessId}_{DateTime.UtcNow.Ticks & 0xFFFFFFF:X}";
+        private const string SessionName = "PerfBoard";
 
         private readonly string _exePath;
         private readonly bool _excludeDroppedFrames;
@@ -44,6 +43,8 @@ namespace PerfBoard.Fps
         private DateTime _lastStart = DateTime.MinValue;
         /// <summary>最后一次真正收到数据行的时刻，用来识别"进程活着但采集卡死"的假活状态。</summary>
         private DateTime _lastDataAt = DateTime.MinValue;
+        /// <summary>连续启动失败次数：失败越久退避越长，避免 ETW 资源 insufficient 时疯狂重建会话。</summary>
+        private int _failures;
 
         public PresentMonService(string exePath, bool excludeDroppedFrames)
         {
@@ -97,13 +98,33 @@ namespace PerfBoard.Fps
         public static string DefaultExecutablePath =>
             Path.Combine(AppContext.BaseDirectory, "presentmon", "PresentMon.exe");
 
+        /// <summary>连续失败时的退避间隔：1.5s → 5s → 15s → 60s，封顶 60s。</summary>
+        private static TimeSpan Backoff(int failures) => failures switch
+        {
+            <= 0 => TimeSpan.FromMilliseconds(1500),
+            1 => TimeSpan.FromSeconds(5),
+            2 => TimeSpan.FromSeconds(15),
+            _ => TimeSpan.FromSeconds(60)
+        };
+
         public void Start(string processName, int processId = 0)
         {
-            // 刚启动过还不到 1.5 秒就别重复拉起：如果它秒退了，逐 tick 重启会刷屏。
-            // 正常游戏切换不会比这更快，不影响使用。
-            if (DateTime.Now - _lastStart < TimeSpan.FromMilliseconds(1500)) return;
-            _lastStart = DateTime.Now;
+            // 连续失败（秒退 / error 1450）时指数退避：否则每帧重启会疯狂创建 ETW session，
+            // 系统资源不足时反而永远起不来。成功出数据后 _failures 清零，恢复正常速度。
+            // 启动节流：距上次启动不足当前退避期就直接跳过（App 每帧都会调 Start）。
+            if (DateTime.Now - _lastStart < Backoff(_failures)) return;
 
+            // 到这一步说明已经等够了退避期。此时若上一次进程秒退且一条数据都没出过，
+            // 记一次失败，让下一次退避升级。正常运行时 _failures 在收到数据后清零。
+            var prev = _process;
+            if (prev != null && _sampleRows == 0)
+            {
+                bool exited;
+                try { exited = prev.HasExited; } catch { exited = true; }
+                if (exited) _failures++;
+            }
+
+            _lastStart = DateTime.Now;
             Stop();
 
             if (!File.Exists(_exePath))
@@ -142,10 +163,11 @@ namespace PerfBoard.Fps
             psi.ArgumentList.Add("--no_track_gpu");
             psi.ArgumentList.Add("--no_track_input");
             psi.ArgumentList.Add("--terminate_on_proc_exit");
-            // 不要用 --stop_existing_session： PresentMon 遇到同名 session 会"停掉旧的然后自己退出"，
-            // 而不是接管继续跑。改成每次用唯一 session 名，从根上避免冲突。
+            // 固定 session 名 + 停掉残留：PresentMon 遇到同名 session 会停掉它再退出，
+            // 上层的重启循环随即再启动一次就能成功。这样永远最多只有一个残留，不会累积。
+            psi.ArgumentList.Add("--stop_existing_session");
             psi.ArgumentList.Add("--session_name");
-            psi.ArgumentList.Add(NewSessionName());
+            psi.ArgumentList.Add(SessionName);
             if (_excludeDroppedFrames) psi.ArgumentList.Add("--exclude_dropped");
 
             try
@@ -382,6 +404,7 @@ namespace PerfBoard.Fps
             lock (_sync)
             {
                 _lastDataAt = DateTime.Now;
+                _failures = 0;
                 if (_sampleRows < 3)
                 {
                     _sampleRows++;

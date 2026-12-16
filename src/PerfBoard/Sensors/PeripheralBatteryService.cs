@@ -4,34 +4,36 @@ using System.Diagnostics;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using Windows.Devices.Bluetooth;
-using Windows.Devices.Bluetooth.GenericAttributeProfile;
-using Windows.Devices.Enumeration;
-using Windows.Storage.Streams;
 using PerfBoard.Core;
+// 不再 using 任何 Windows.Devices.* (WinRT)。实测 WinRT 蓝牙调用在后台线程上
+// 反复同步阻塞 + 创建/释放 COM 对象会写坏 .NET 托管堆，导致随机 FailFast 崩溃
+// （dump 实锤：崩在 BluetoothDevice.FromIdAsync 内部 / GC heap invalid）。
 
 namespace PerfBoard.Sensors
 {
     /// <summary>
-    /// 读无线外设电量，三路合并，覆盖 Windows「设置 → 蓝牙和设备」里能看到的那些设备：
+    /// 读无线外设电量，三路纯 Win32 合并（不用任何 WinRT），覆盖 Windows「设置 → 蓝牙和设备」里能看到的设备：
     ///   1) PnP 属性 DEVPKEY_Bluetooth_Battery —— 主力，BLE 和经典蓝牙耳机（HFP）都走这里；
     ///   2) XInput —— 无线手柄（手柄不报 PnP 电量）；
-    ///   3) GATT 电池服务 0x180F —— 兜底，补 PnP 偶尔读不到的 BLE 设备。
+    ///   3) YJX/EWEADN 公模 2.4G 接收器鼠标 —— 私有 HID 协议。
     ///
-    /// 老版本只读 GATT，漏掉了所有经典蓝牙耳机（实测 Example Buds 在 Windows 设置里显示 100%，
-    /// 但 GATT 里根本没有它）。参考开源实现 HeyOkay/HaloBattery (MIT) 改成三路。
+    /// 曾经还有第四路 GATT（WinRT）+ 用 WinRT 查蓝牙连接状态过滤断开设备，但 dump 实锤：
+    /// 在后台线程反复同步阻塞 WinRT async / 创建释放 COM 对象会写坏 .NET 托管堆，
+    /// 导致随机 FailFast 崩溃（exit 80131506 / ExecutionEngineException）。
+    /// 现在改用纯 PnP 的 DEVPKEY_Device_IsConnected（cfgmgr32，GUID 83DA6326… pid 15）
+    /// 判断设备是否真连着：既不碰 WinRT、不会崩，又能把断开后仍 present 的配对残留挡掉。
     ///
     /// 关键细节：
     /// - 一台物理设备在 Windows 里有多个 PnP 节点（根节点 + 各服务节点），按 instance id 里的
     ///   MAC 地址归并成一个读数，否则鼠标/耳机会重复显示好几条。
+    /// - Windows 在设备断开后仍保留配对节点（present=True）和最后的电量值。所以实时读取和缓存
+    ///   回退都要再过一道 IsConnected，否则一堆旧设备会一直挂在面板上。
     /// - PnP 电量属性偶发读不到（同一台设备连读两次，第二次可能为空），所以保留上次成功读到的
-    ///   值做兜底，并标记「缓存」。
-    /// - 断开的设备不显示：GATT 和 PnP 都可能残留上次连接的旧值，而且 BLE 设备即使关机
-    ///   仍会保留 present 节点（AlwaysShowDeviceAsConnected）。必须再用 WinRT 的
-    ///   ConnectionStatus 过滤；但要在后台做，且开 GATT 服务前先验证，避免断开节点卡 39 秒。
+    ///   值做兜底，并标记「缓存」；缓存能否回退同样看 IsConnected（纯 cfgmgr32）。
+    /// - 少数设备的 IsConnected 属性读不到，此时保守放行，不让兼容性问题把在用设备藏掉。
     /// - 2.4G 接收器鼠标、PS/2 键盘、USB 有线手柄没有标准电量接口，读不到是正常的，不是故障。
     ///
-    /// 读外设比读传感器慢，主线程每 15 秒触发一次，结果缓存给每次采样用。
+    /// 读外设比读传感器慢，主线程定期触发一次后台读取，结果缓存给每次采样用。
     /// </summary>
     public sealed class PeripheralBatteryService : IDisposable
     {
@@ -45,6 +47,7 @@ namespace PerfBoard.Sensors
         private static readonly Regex TailMacPattern = new(@"[&_]([0-9A-Fa-f]{12})(?:[&_]|$)", RegexOptions.Compiled);
 
         private readonly object _gate = new();
+        private IReadOnlyList<string> _ignore = Array.Empty<string>();
         private IReadOnlyList<PeripheralBatteryReading> _cache = Array.Empty<PeripheralBatteryReading>();
         // MAC -> 上次成功读到的完整读数。PnP 属性偶发读空时整条回退，
         // 所以名字和类型也要留着，否则设备会突然变成一个没有名字的「蓝牙设备 xxxx」。
@@ -78,8 +81,36 @@ namespace PerfBoard.Sensors
                     // 火后不管：异常与日志都在后台任务里处理，这里不 Wait
                     _ = Task.Run(RefreshCache);
                 }
-                return _cache;
+
+                // 忽略名单在返回处过滤：设置里一改立刻生效（下次 tick），不用等后台重读，
+                // 也不会污染缓存——把名字删掉后设备马上回来。
+                if (_ignore.Count == 0) return _cache;
+                return _cache.Where(b => !IsIgnored(b)).ToList();
             }
+        }
+
+        /// <summary>更新忽略名单（设备名 / MAC 片段，忽略大小写）。</summary>
+        public void SetIgnoreList(IReadOnlyList<string>? ignore)
+        {
+            lock (_gate)
+            {
+                _ignore = (ignore?.Where(s => !string.IsNullOrWhiteSpace(s))
+                                  .Select(s => s.Trim())
+                                  .ToArray()) ?? Array.Empty<string>();
+            }
+        }
+
+        /// <summary>设备名或 ID（MAC）命中任一忽略片段即为真。</summary>
+        private bool IsIgnored(PeripheralBatteryReading reading)
+        {
+            foreach (var fragment in _ignore)
+            {
+                if (reading.Name.Contains(fragment, StringComparison.OrdinalIgnoreCase) ||
+                    (!string.IsNullOrEmpty(reading.Id) &&
+                     reading.Id.Contains(fragment, StringComparison.OrdinalIgnoreCase)))
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>
@@ -106,64 +137,6 @@ namespace PerfBoard.Sensors
                 if (GamepadBatteryReader.IsConnected(i)) slots.Add(i);
             }
             return string.Join(",", slots);
-        }
-
-        /// <summary>
-        /// 真正"连着"的蓝牙设备 MAC。PnP 的 present 节点不可靠：BLE 设备配对后
-        /// 即使关机/断开，Windows 也会保留 present 节点（AlwaysShowDeviceAsConnected），
-        /// 还留着上次电量。这里用 WinRT 的连接状态过滤，实测未连接的
-        /// F01-keyboard / BT5.2Mouse / MOONDROP Pudding 都会被排除。
-        /// 只在后台读取线程调用，不占 UI 线程；实测约 0.2~0.4 秒。
-        /// </summary>
-        private static HashSet<string> ConnectedBluetoothMacs()
-        {
-            var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            try
-            {
-                foreach (var info in DeviceInformation.FindAllAsync(BluetoothDevice.GetDeviceSelector())
-                             .GetAwaiter().GetResult())
-                {
-                    try
-                    {
-                        using var device = BluetoothDevice.FromIdAsync(info.Id).GetAwaiter().GetResult();
-                        if (device?.ConnectionStatus == BluetoothConnectionStatus.Connected)
-                            result.Add(device.BluetoothAddress.ToString("X12"));
-                    }
-                    catch
-                    {
-                        // 单个设备查不到就跳过，不能让一台异常设备毁掉整轮读取
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("查询经典蓝牙连接状态失败：" + ex.Message);
-            }
-
-            try
-            {
-                foreach (var info in DeviceInformation.FindAllAsync(BluetoothLEDevice.GetDeviceSelector())
-                             .GetAwaiter().GetResult())
-                {
-                    try
-                    {
-                        using var device = BluetoothLEDevice.FromIdAsync(info.Id).GetAwaiter().GetResult();
-                        if (device?.ConnectionStatus == BluetoothConnectionStatus.Connected)
-                            result.Add(device.BluetoothAddress.ToString("X12"));
-                    }
-                    catch
-                    {
-                        // 同上
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("查询 BLE 连接状态失败：" + ex.Message);
-            }
-
-            return result;
         }
 
         /// <summary>后台执行实际读取并更新缓存。整段都在线程池，不占 UI 线程。</summary>
@@ -202,19 +175,16 @@ namespace PerfBoard.Sensors
         private IReadOnlyList<PeripheralBatteryReading> ReadAsync()
         {
             var result = new Dictionary<string, PeripheralBatteryReading>(); // key = MAC 或设备名
-            var connected = ConnectedBluetoothMacs();
 
-            // 1) PnP 属性：BLE + 经典蓝牙耳机
+            // 1) PnP 属性：BLE + 经典蓝牙耳机。
+            //    只认当前能读到 DEVPKEY_Bluetooth_Battery 的 present 节点；
+            //    不再用 WinRT 查连接状态——那条路会写坏托管堆导致随机闪退。
             try
             {
                 foreach (var (name, percent, instanceId) in PnpBatteryReader.Read())
                 {
                     var mac = MacOf(instanceId);
                     if (mac == null) continue;
-
-                    // present 节点不等于真的连着：BLE 设备配对后即使关机也会留在设备树里，
-                    // 电量还是上次的值。必须用 WinRT 连接状态再过一遍。
-                    if (!connected.Contains(mac)) continue;
 
                     var kind = KindOf(instanceId, name);
                     result[mac] = new PeripheralBatteryReading
@@ -257,21 +227,8 @@ namespace PerfBoard.Sensors
                 Log.Warn("外设电量 XInput 读取失败：" + ex.Message);
             }
 
-            // 3) GATT 兜底：PnP 没读到、但确实暴露电池服务的 BLE 设备
-            try
-            {
-                foreach (var reading in ReadGatt(connected))
-                {
-                    var key = "gatt:" + reading.Name;
-                    if (result.Values.Any(r => r.Name == reading.Name)) continue; // PnP 已覆盖，不重复
-                    reading.Id = key;
-                    result[key] = reading;
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("外设电量 GATT 读取失败：" + ex.Message);
-            }
+            // 3) GATT 兜底已移除：那条路靠 WinRT (GattDeviceService)，实测会写坏托管堆导致随机闪退。
+            //    PnP 属性 + XInput + 2.4G 三条纯 Win32 通路已覆盖本机全部设备。
 
             // 4) YJX/EWEADN 公模 2.4G 鼠标（如某款公模鼠标 / VID_A8A5:PID_2255）。
             //    这类设备不报 GATT、也没有 PnP 电量属性，只能走它的私有 HID 协议。
@@ -297,15 +254,18 @@ namespace PerfBoard.Sensors
                 Log.Warn("外设电量 YJX 读取失败：" + ex.Message);
             }
 
-            // 保留上次成功读到的值：PnP 属性偶发为空，但设备还在线时不能突然消失。
-            // 名字、类型、通路都沿用上次的，界面上才认得出是哪台设备。
-            // 在线判断用 WinRT 的真实连接状态（后台线程里查，约 0.2~0.4 秒）。
-            // 只看 PnP present 节点会让已断开的 BLE 设备赖着不走；
-            // 直接对断开节点开 GATT 服务又会卡 39 秒，所以这里先验连接、再开服务。
+            // 保留上次成功读到的值：PnP 属性偶发为空，但设备真连着时不能突然消失。
+            // 关键：这里必须用「真连接」的 MAC，不能只看 present 节点 —— Windows 在设备
+            // 断开后仍保留配对节点（present=True），只看 present 会把旧电量一直挂在水面上。
+            // IsConnected 是纯 cfgmgr32 属性（GUID 83DA6326… pid 15），不碰 WinRT。
+            var presentMacs = PnpBatteryReader.OnlineIds(connectedOnly: true)
+                .Select(MacOf)
+                .Where(m => m != null)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var (mac, last) in _lastLevels)
             {
                 if (result.ContainsKey(mac)) continue;
-                if (!connected.Contains(mac)) continue;
+                if (!presentMacs.Contains(mac)) continue;
                 result[mac] = new PeripheralBatteryReading
                 {
                     Id = mac,
@@ -339,78 +299,6 @@ namespace PerfBoard.Sensors
             "hid" => 5,
             _ => 6
         };
-
-        /// <summary>PnP 电量属性偶发读不到时的兜底通路：标准 GATT 电池服务。</summary>
-        private static List<PeripheralBatteryReading> ReadGatt(HashSet<string> connectedMacs)
-        {
-            var result = new List<PeripheralBatteryReading>();
-            var selector = GattDeviceService.GetDeviceSelectorFromUuid(GattServiceUuids.Battery);
-            var infos = DeviceInformation.FindAllAsync(selector).GetAwaiter().GetResult();
-
-            foreach (var info in infos)
-            {
-                GattDeviceService? service = null;
-                try
-                {
-                    // 千万别对断开的 GATT 服务 ID 调 FromIdAsync：实测会卡 39 秒。
-                    // 直接按 MAC 查前面已经验证过的连接集合即可。
-                    var mac = MacOf(info.Id);
-                    if (mac == null || !connectedMacs.Contains(mac)) continue;
-
-                    service = GattDeviceService.FromIdAsync(info.Id).GetAwaiter().GetResult();
-                    if (service == null) continue;
-
-                    var level = service.GetAllCharacteristics()
-                        .FirstOrDefault(c => c.Uuid == GattCharacteristicUuids.BatteryLevel);
-                    if (level == null) continue;
-
-                    bool connected;
-                    using (var device = service.Device)
-                    {
-                        connected = device.ConnectionStatus == BluetoothConnectionStatus.Connected;
-                    }
-                    if (!connected) continue; // 断连设备的缓存是残留旧值，不显示
-
-                    var percent = ReadPercent(level, BluetoothCacheMode.Uncached);
-                    var source = "实时";
-                    if (percent == null)
-                    {
-                        percent = ReadPercent(level, BluetoothCacheMode.Cached);
-                        source = "缓存";
-                    }
-                    if (percent == null) continue;
-
-                    result.Add(new PeripheralBatteryReading
-                    {
-                        Name = string.IsNullOrWhiteSpace(info.Name) ? "蓝牙设备" : info.Name,
-                        Percent = percent.Value,
-                        Source = source,
-                        Kind = KindOf(info.Id, info.Name),
-                        Via = "GATT"
-                    });
-                }
-                catch (Exception ex)
-                {
-                    Log.Warn($"外设电量 GATT {info.Name} 读取失败：{ex.Message}");
-                }
-                finally
-                {
-                    service?.Dispose();
-                }
-            }
-            return result;
-        }
-
-        private static float? ReadPercent(GattCharacteristic characteristic, BluetoothCacheMode mode)
-        {
-            var result = characteristic.ReadValueAsync(mode).GetAwaiter().GetResult();
-            if (result.Status != GattCommunicationStatus.Success) return null;
-            if (result.Value == null || result.Value.Length == 0) return null;
-
-            var reader = DataReader.FromBuffer(result.Value);
-            var value = reader.ReadByte();
-            return value <= 100 ? value : null;
-        }
 
         private static string? MacOf(string instanceId)
         {

@@ -54,6 +54,7 @@ namespace PerfBoard
             Log.Info("PresentMon：" + PresentMonService.DefaultExecutablePath);
 
             _hardware = new HardwareMonitorService();
+            _hardware.SetPeripheralIgnoreList(_config.PeripheralIgnoreList);
             try
             {
                 _hardware.Open();
@@ -214,6 +215,7 @@ namespace PerfBoard
             if (_timer != null) _timer.Interval = TimeSpan.FromMilliseconds(_config.RefreshIntervalMs);
             _detector.Reset();
             _tray?.RefreshAutostartState();
+            _hardware.SetPeripheralIgnoreList(_config.PeripheralIgnoreList);
             Log.Info("配置已更新");
         }
 

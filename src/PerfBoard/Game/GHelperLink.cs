@@ -75,6 +75,9 @@ namespace PerfBoard.Game
         /// <summary>上次探测到的 G-Helper 可执行文件全路径，自愈时用它拉起。</summary>
         private string? _ghelperExePath;
 
+        /// <summary>上一次的供电状态，用来识别"供电变化"这个边沿。</summary>
+        private PowerKind? _lastPower;
+
         /// <summary>上次尝试拉起 G-Helper 的时间，30 秒内不重复，避免反复重启。</summary>
         private DateTime _lastRelaunch = DateTime.MinValue;
 
@@ -103,17 +106,51 @@ namespace PerfBoard.Game
             var current = ReadCurrentMode();
             if (current != null) _appliedMode = current;
 
+            // 供电变化是一个"边沿事件"：只有刚插拔电源时才按基线切一次。
+            // 之前每帧都把 target 算成供电基线，导致用户在 G-Helper 里手动切的任何档位，
+            // 下一帧就被拉回基线（圆口=平衡）——用户反馈的正是这个问题。
+            var powerChanged = _lastPower.HasValue && _lastPower.Value != power;
+            var firstRun = !_lastPower.HasValue;
+            _lastPower = power;
+
             // 游戏刚开始：记下用户当时正在用的档位。
             if (game && !_gameActive) _preGameMode = _appliedMode;
+            var gameJustEnded = !game && _gameActive;
             _gameActive = game;
 
-            // 游戏结束就回原来的档；没有记录过才退回供电基线。
-            var target = game
-                ? TargetFor(power, true)
-                : (_preGameMode ?? TargetFor(power, false));
+            TargetMode? target;
+            if (game)
+            {
+                // 游戏中：按供电算游戏档
+                target = TargetFor(power, true);
+            }
+            else if (gameJustEnded && _preGameMode != null)
+            {
+                // 游戏刚结束：恢复进游戏前那一档（一次性）
+                target = _preGameMode;
+            }
+            else if (firstRun || powerChanged)
+            {
+                // 首次运行或供电刚变化：切到该供电的基线
+                target = TargetFor(power, false);
+            }
+            else
+            {
+                // 平时：尊重用户当前档位，什么都不做。
+                // target 设成 current，走到下面 target == _appliedMode 直接返回。
+                target = current ?? _appliedMode;
+            }
 
             if (!_config.GHelperGameBoost)
-                target = _preGameMode ?? TargetFor(power, false);
+            {
+                // 联动关掉时同样不干预；只有游戏刚结束才恢复一次进游戏前的档位
+                target = gameJustEnded && _preGameMode != null
+                    ? _preGameMode
+                    : (current ?? _appliedMode);
+            }
+
+            if (target == null) return;
+            var finalTarget = target.Value;
 
             // 第一次运行只记下当前应有的模式，避免刚启动就乱按一次热键。
             if (_appliedMode == null)
@@ -157,9 +194,11 @@ namespace PerfBoard.Game
                 return;
             }
 
-            var label = game ? "游戏" : "恢复进游戏前的档位";
-            SendMode(target, label);
-            _appliedMode = target;
+            var label = game ? "游戏"
+                : gameJustEnded && _preGameMode != null ? "恢复进游戏前的档位"
+                : "供电基线";
+            SendMode(finalTarget, label);
+            _appliedMode = finalTarget;
             _lastSent = DateTime.Now;
             _pending = null;
             if (!game) _preGameMode = null;

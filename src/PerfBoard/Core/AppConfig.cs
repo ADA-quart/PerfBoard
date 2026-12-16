@@ -45,6 +45,14 @@ namespace PerfBoard.Core
         public bool ShowPeripherals { get; set; } = true;
 
         /// <summary>
+        /// 外设忽略名单：设备名或 MAC 的片段，命中的设备不显示电量。
+        /// 自动过滤（IsConnected）已能挡掉绝大多数断开的残留，但个别设备的连接属性读不到时
+        /// 可能仍挂在面板上；这里让用户可以手动把不想看的那一两台藏掉。
+        /// 按子串、忽略大小写匹配，写一部分名字即可，和类型覆盖的口径一致。
+        /// </summary>
+        public List<string> PeripheralIgnoreList { get; set; } = new();
+
+        /// <summary>
         /// 检测到游戏时是否自动让 G-Helper 切模式，退出后恢复基线。
         /// 基线：电池/PD=静音，圆口=平衡；游戏：电池=静音，PD=平衡，圆口=增强。
         /// 需要 G-Helper 正在运行且没改掉默认热键。默认关，设置里勾上才生效。
@@ -158,6 +166,13 @@ namespace PerfBoard.Core
 
             Blocklist = Blocklist
                 .Select(NormalizeProcessName)
+                .Where(s => s.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            PeripheralIgnoreList ??= new List<string>();
+            PeripheralIgnoreList = PeripheralIgnoreList
+                .Select(s => s.Trim())
                 .Where(s => s.Length > 0)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();

@@ -19,6 +19,11 @@ namespace PerfBoard.Sensors
         private static readonly DevPropKey BatteryKey = ParseKey("{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2");
         // DEVPKEY_Device_FriendlyName：设备显示名
         private static readonly DevPropKey NameKey = ParseKey("{B725F130-47EF-101A-A5F1-02608C9EEBAC} 10");
+        // DEVPKEY_Device_IsConnected：设备当前是否真的连着（不是「配过对」）。
+        // GUID {83DA6326-97A6-4088-9453-A1923F573B29} pid 15，DEVPROP_TYPE_BOOLEAN。
+        // 实测：已断开但仍 present 的配对节点是 False，真连着的外设为 True。
+        // 这是纯 cfgmgr32 属性，不碰 WinRT，用来替代之前会写坏托管堆的蓝牙连接查询。
+        private static readonly DevPropKey ConnectedKey = ParseKey("{83DA6326-97A6-4088-9453-A1923F573B29} 15");
 
         private const uint CrSuccess = 0x00;
         private const uint CrBufferSmall = 0x1A;
@@ -63,20 +68,36 @@ namespace PerfBoard.Sensors
         }
 
         /// <summary>
-        /// 所有当前在线（present）的蓝牙节点实例 ID。不读任何属性，纯 cfgmgr32 枚举，毫秒级。
-        /// 用来判断设备是否还连着 —— 比 WinRT 的蓝牙连接查询快几个数量级，也不会卡住。
+        /// 蓝牙节点实例 ID。纯 cfgmgr32 枚举，毫秒级。
+        /// connectedOnly=false（默认）：所有 present 节点，用于检测插拔签名变化；
+        /// connectedOnly=true：只保留 IsConnected=true 的节点，用于判断缓存里的设备是否还真的连着。
+        /// 比 WinRT 的蓝牙连接查询快几个数量级，也不会写坏托管堆。
         /// </summary>
-        public static List<string> OnlineIds()
+        public static List<string> OnlineIds(bool connectedOnly = false)
         {
             var result = new List<string>();
             uint flags = GetIdListFilterEnumerator | GetIdListFilterPresent;
             foreach (var enumerator in Enumerators)
                 foreach (var id in DeviceIds(enumerator, flags))
+                {
+                    if (connectedOnly)
+                    {
+                        uint inst = 0;
+                        if (CM_Locate_DevNodeW(ref inst, id, 0) != CrSuccess) continue;
+                        // 明确读到 False 的（已断开的配对残留）不算在线；读不到则放行。
+                        if (ReadProperty(inst, ConnectedKey) is bool connected && !connected) continue;
+                    }
                     result.Add(id.ToUpperInvariant());
+                }
             return result;
         }
 
-        /// <summary>读所有当前在线蓝牙节点的电量，返回 (设备名, 电量, 节点实例 ID)。</summary>
+        /// <summary>
+        /// 读所有「当前真的连着」的蓝牙节点的电量，返回 (设备名, 电量, 节点实例 ID)。
+        /// 关键：Windows 在设备断开后仍保留配对节点（present=True），电量属性还留着旧值，
+        /// 只看 present 会把一堆早已断开的旧设备当成在线。这里再过一道 IsConnected，
+        /// 只上报真正连接的节点。属性读不到时保守保留（不让兼容性问题把在用设备藏掉）。
+        /// </summary>
         public static List<(string Name, int Percent, string InstanceId)> Read()
         {
             var result = new List<(string, int, string)>();
@@ -88,6 +109,9 @@ namespace PerfBoard.Sensors
                 {
                     uint devInst = 0;
                     if (CM_Locate_DevNodeW(ref devInst, id, 0) != CrSuccess) continue;
+
+                    // 只认真连着的设备；明确读到 False 就当断开残留跳过，读不到则放行。
+                    if (ReadProperty(devInst, ConnectedKey) is bool connected && !connected) continue;
 
                     var percent = ReadProperty(devInst, BatteryKey);
                     if (percent is not int level || level < 0 || level > 100) continue;

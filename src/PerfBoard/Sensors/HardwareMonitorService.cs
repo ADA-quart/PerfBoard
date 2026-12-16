@@ -151,6 +151,10 @@ namespace PerfBoard.Sensors
         /// </summary>
         public IReadOnlyList<PeripheralBatteryReading> LatestPeripherals => _peripherals.Read();
 
+        /// <summary>更新外设忽略名单（设备名 / MAC 片段）。设置保存后由 App 调用。</summary>
+        public void SetPeripheralIgnoreList(IReadOnlyList<string>? ignore) =>
+            _peripherals.SetIgnoreList(ignore);
+
         public void DumpToLog()
         {
             Log.Info("---- 枚举可用值 ----");
