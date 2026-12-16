@@ -184,8 +184,16 @@ namespace PerfBoard.Ui
                 StartLineCap = PenLineCap.Round,
                 EndLineCap = PenLineCap.Round
             };
+            // 必须冻结：未冻结的 Freezable 会在渲染线程注册 per-channel 的 DUCE 资源句柄。
+            // 副屏重建/切分辨率时 BuildLayout 会 Children.Clear() 掉整棵可视树，
+            // 渲染线程若还在用这个 Pen，ReleaseOnChannel 去 DUCE.Map 找句柄就会空引用崩溃
+            // （实测打游戏时副屏刷新触发重建，栈停在 Pen.ReleaseOnChannel）。
+            // Stroke 来自 Palette（均已冻结），这里可以安全冻结。
+            pen.Freeze();
 
-            dc.PushTransform(new ScaleTransform(scale, scale));
+            var transform = new ScaleTransform(scale, scale);
+            transform.Freeze();
+            dc.PushTransform(transform);
             dc.DrawGeometry(null, pen, outline);
             if (fill != null) dc.DrawGeometry(brush, null, fill);
             dc.Pop();
