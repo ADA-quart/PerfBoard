@@ -40,6 +40,7 @@ namespace PerfBoard.Game
         private const byte VK_F16 = 0x7F;
         private const byte VK_F17 = 0x80;
         private const byte VK_F18 = 0x81;
+        private const byte VK_F19 = 0x82;
         private const uint KEYEVENTF_KEYUP = 0x0002;
 
         #endregion
@@ -49,7 +50,15 @@ namespace PerfBoard.Game
 
         private enum PowerKind { Battery, Usbc, Barrel }
 
-        private enum TargetMode { Silent, Balanced, Enhanced }
+        /// <summary>G-Helper 四档：0=平衡、1=增强、2=静音、3=自定义（用户命名为「冷静模式」）。</summary>
+        private enum TargetMode { Silent, Balanced, Enhanced, Custom3 }
+
+        /// <summary>
+        /// 游戏刚结束时需要恢复的档位。不能只靠 gameJustEnded 那一帧：防抖要 3 秒，
+        /// 下一帧 gameJustEnded 就变 false 了，pending 会被 else 分支清掉，恢复永远发不出去。
+        /// 这里把恢复目标锁住，直到真正发送成功才清空。
+        /// </summary>
+        private TargetMode? _restoreMode;
 
         /// <summary>上一次实际下发的目标模式；null 表示还没初始化，第一次只记录不按键。</summary>
         private TargetMode? _appliedMode;
@@ -113,10 +122,20 @@ namespace PerfBoard.Game
             var firstRun = !_lastPower.HasValue;
             _lastPower = power;
 
-            // 游戏刚开始：记下用户当时正在用的档位。
-            if (game && !_gameActive) _preGameMode = _appliedMode;
+            // 游戏刚开始：记下用户当时正在用的档位，并清掉上一次没发完的恢复。
+            if (game && !_gameActive)
+            {
+                _preGameMode = _appliedMode;
+                _restoreMode = null;
+            }
             var gameJustEnded = !game && _gameActive;
             _gameActive = game;
+
+            // 游戏刚结束：把恢复目标锁住，跨过防抖窗口直到真正发出去。
+            // 之前只用 gameJustEnded 那一帧设 target，下一帧就被 else 分支清掉 pending，
+            // 结果进了游戏只会切增强、退出游戏从来不恢复（实测所有天日志里只有 F18）。
+            if (gameJustEnded && _preGameMode != null)
+                _restoreMode = _preGameMode;
 
             TargetMode? target;
             if (game)
@@ -124,10 +143,10 @@ namespace PerfBoard.Game
                 // 游戏中：按供电算游戏档
                 target = TargetFor(power, true);
             }
-            else if (gameJustEnded && _preGameMode != null)
+            else if (_restoreMode != null)
             {
-                // 游戏刚结束：恢复进游戏前那一档（一次性）
-                target = _preGameMode;
+                // 游戏结束后恢复进游戏前那一档（持续到发送成功）
+                target = _restoreMode;
             }
             else if (firstRun || powerChanged)
             {
@@ -144,9 +163,7 @@ namespace PerfBoard.Game
             if (!_config.GHelperGameBoost)
             {
                 // 联动关掉时同样不干预；只有游戏刚结束才恢复一次进游戏前的档位
-                target = gameJustEnded && _preGameMode != null
-                    ? _preGameMode
-                    : (current ?? _appliedMode);
+                target = _restoreMode ?? (current ?? _appliedMode);
             }
 
             if (target == null) return;
@@ -163,7 +180,10 @@ namespace PerfBoard.Game
             if (target == _appliedMode)
             {
                 _pending = null;
-                if (!game) _preGameMode = null;
+                // 目标已经就是当前档位，无需发热键，恢复完成
+                if (_restoreMode != null && finalTarget == _restoreMode.Value)
+                    _restoreMode = null;
+                if (!game && _restoreMode == null) _preGameMode = null;
                 return;
             }
 
@@ -195,13 +215,15 @@ namespace PerfBoard.Game
             }
 
             var label = game ? "游戏"
-                : gameJustEnded && _preGameMode != null ? "恢复进游戏前的档位"
+                : _restoreMode != null ? "恢复进游戏前的档位"
                 : "供电基线";
             SendMode(finalTarget, label);
             _appliedMode = finalTarget;
             _lastSent = DateTime.Now;
             _pending = null;
-            if (!game) _preGameMode = null;
+            if (_restoreMode != null && finalTarget == _restoreMode.Value)
+                _restoreMode = null;
+            if (!game && _restoreMode == null) _preGameMode = null;
         }
 
         private PowerKind CurrentPower()
@@ -213,7 +235,7 @@ namespace PerfBoard.Game
                 : PowerKind.Barrel;
         }
 
-        /// <summary>从 G-Helper 的 config.json 读当前模式（0=平衡，1=增强，2=静音）。</summary>
+        /// <summary>从 G-Helper 的 config.json 读当前模式（0=平衡，1=增强，2=静音，3=自定义/冷静模式）。</summary>
         private static TargetMode? ReadCurrentMode()
         {
             try
@@ -230,6 +252,7 @@ namespace PerfBoard.Game
                     0 => TargetMode.Balanced,
                     1 => TargetMode.Enhanced,
                     2 => TargetMode.Silent,
+                    3 => TargetMode.Custom3,
                     _ => null
                 };
             }
@@ -264,6 +287,9 @@ namespace PerfBoard.Game
                     break;
                 case TargetMode.Enhanced:
                     Send(VK_F18, $"增强（{reason}）");
+                    break;
+                case TargetMode.Custom3:
+                    Send(VK_F19, $"冷静模式（{reason}）");
                     break;
             }
         }
