@@ -53,6 +53,7 @@ namespace PerfBoard.Sensors
         private readonly AsusAcpi _asus = new();
         private readonly CpuPowerMeter _cpuPower = new();
         private readonly CpuClockMeter _cpuClock = new();
+        private readonly DiskCounter _disk = new();
         private readonly PeripheralBatteryService _peripherals = new();
         private readonly NvmlGpu _nvml;
         private readonly List<(string Name, double Ms)> _lastTimings = new();
@@ -74,7 +75,10 @@ namespace PerfBoard.Sensors
                 IsGpuEnabled = !_nvml.IsAvailable,
                 IsMemoryEnabled = true,
                 IsMotherboardEnabled = true,
-                IsStorageEnabled = true,
+                // 关闭 LHM 的 Storage 探测：0.9.6 引入的 DiskInfoToolkit 会起自己的后台线程
+                // 直接对 NVMe 发 SMART/IOCTL，社区已有多起 native 破坏托管堆/内核池的崩溃报告。
+                // 磁盘读写速率改走系统性能计数器（纯 PDH，不碰 DiskInfoToolkit），磁盘温度暂留空。
+                IsStorageEnabled = false,
                 IsNetworkEnabled = true,
                 IsBatteryEnabled = true,
                 IsControllerEnabled = false,
@@ -342,39 +346,15 @@ namespace PerfBoard.Sensors
             }
         }
 
-        private static void ReadStorage(List<IHardware> all, HardwareSnapshot snapshot)
+        private void ReadStorage(List<IHardware> all, HardwareSnapshot snapshot)
         {
-            double read = 0;
-            double write = 0;
-            var found = false;
-            float? hottest = null;
-            var hottestName = string.Empty;
-
-            foreach (var disk in all.Where(h => Lhm.Storage != null && h.HardwareType == Lhm.Storage.Value))
-            {
-                var r = Value(Find(disk, Lhm.Throughput, "Read"));
-                var w = Value(Find(disk, Lhm.Throughput, "Write"));
-                if (r.HasValue) { read += r.Value; found = true; }
-                if (w.HasValue) { write += w.Value; found = true; }
-
-                // Composite Temperature 是 NVMe 规范里的"综合温度"，最接近体感；没有再退到 Temperature #1
-                var temp = Positive(Value(Find(disk, Lhm.Temperature, "Composite Temperature"))
-                                    ?? Value(Find(disk, Lhm.Temperature, "Temperature #1")));
-                if (temp != null && (hottest == null || temp.Value > hottest.Value))
-                {
-                    hottest = temp;
-                    hottestName = disk.Name;
-                }
-            }
-
-            if (found)
-            {
-                snapshot.DiskReadBytesPerSecond = read;
-                snapshot.DiskWriteBytesPerSecond = write;
-            }
-
-            snapshot.DiskTemp = hottest;
-            snapshot.DiskTempName = hottestName;
+            // 不再遍历 LHM 的 Storage 节点（IsStorageEnabled=false，避免 DiskInfoToolkit）。
+            // 读写速率走 Windows 性能计数器；磁盘温度暂时读不到，界面显示「—」。
+            var (read, write) = _disk.Read();
+            snapshot.DiskReadBytesPerSecond = read;
+            snapshot.DiskWriteBytesPerSecond = write;
+            snapshot.DiskTemp = null;
+            snapshot.DiskTempName = string.Empty;
         }
 
         /// <summary>
@@ -555,9 +535,61 @@ namespace PerfBoard.Sensors
 
             _asus.Dispose();
             _cpuPower.Dispose();
+            _disk.Dispose();
             _peripherals.Dispose();
             _cpuClock.Dispose();
             _nvml.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 用 Windows 性能计数器读磁盘读写速率。纯 PDH 用户态调用，不加载 DiskInfoToolkit、
+    /// 不对 NVMe 发 IOCTL，避开 0.9.6 里那个会写坏托管堆的后台探测线程。
+    /// </summary>
+    internal sealed class DiskCounter : IDisposable
+    {
+        private PerformanceCounter? _read;
+        private PerformanceCounter? _write;
+        private bool _initialized;
+
+        public (double? Read, double? Write) Read()
+        {
+            if (!_initialized) Initialize();
+            try
+            {
+                return (_read?.NextValue(), _write?.NextValue());
+            }
+            catch
+            {
+                // 性能计数器偶发读不到（如服务重启），下一次调用重建
+                Dispose();
+                _initialized = false;
+                return (null, null);
+            }
+        }
+
+        private void Initialize()
+        {
+            _initialized = true;
+            try
+            {
+                _read = new PerformanceCounter("PhysicalDisk", "Disk Read Bytes/sec", "_Total", true);
+                _write = new PerformanceCounter("PhysicalDisk", "Disk Write Bytes/sec", "_Total", true);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"磁盘性能计数器不可用：{ex.Message}");
+                _read = null;
+                _write = null;
+            }
+        }
+
+        public void Dispose()
+        {
+            _read?.Dispose();
+            _write?.Dispose();
+            _read = null;
+            _write = null;
         }
     }
 
