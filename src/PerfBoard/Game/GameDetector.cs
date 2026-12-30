@@ -39,9 +39,10 @@ namespace PerfBoard.Game
             "mgtv", "sohuvideo", "Netflix", "DisneyPlus", "WindowsMediaPlayer", "MediaPlayer",
             // 音乐
             "QQMusic", "cloudmusic", "Kugou", "Kuwo", "Spotify", "iTunes", "foobar2000", "YesPlayMusic",
-            // 桌面 / 系统 / 录屏
+            // 桌面 / 系统 / 录屏 / 串流远程工具（常驻进程，披着全屏窗口会锁死检测状态）
             "explorer", "dwm", "SearchHost", "StartMenuExperienceHost", "ShellExperienceHost",
-            "TextInputHost", "ApplicationFrameHost", "obs64", "obs32", "WindowsTerminal", "cmd", "powershell"
+            "TextInputHost", "ApplicationFrameHost", "obs64", "obs32", "WindowsTerminal", "cmd", "powershell",
+            "GameViewer", "GameViewerService", "GameViewerServer", "GameViewerHealthd"
         };
 
         private readonly AppConfig _config;
@@ -64,6 +65,27 @@ namespace PerfBoard.Game
 
         internal DetectionResult? Detect(HardwareSnapshot hardware, DateTime now, MonitorInfo? primaryMonitor)
         {
+            // 已经在跟踪白名单游戏且还活着：一直跟到它退出（切桌面/最小化不闪），
+            // 也不用每帧重复枚举进程，避免同时开两个游戏时来回跳。
+            if (_current != null &&
+                string.Equals(_current.Source, "白名单", StringComparison.Ordinal) &&
+                IsAlive(_current.ProcessId))
+            {
+                _lostAt = null;
+                return _current;
+            }
+
+            // 白名单优先于「自动识别」的锁定状态：哪怕之前被网易 GameViewer 这类
+            // 常驻全屏工具误判并锁住，白名单游戏一启动就得能接管，
+            // 否则战雷开了不切、关了也不恢复。
+            var byWhitelist = FindByWhitelist();
+            if (byWhitelist != null)
+            {
+                Track(byWhitelist, "白名单");
+                _lostAt = null;
+                return _current;
+            }
+
             if (_current != null)
             {
                 if (IsAlive(_current.ProcessId))
@@ -81,13 +103,6 @@ namespace PerfBoard.Game
                 Log.Info($"游戏进程已退出：{_current.ProcessName}");
                 _current = null;
                 _lostAt = null;
-            }
-
-            var byWhitelist = FindByWhitelist();
-            if (byWhitelist != null)
-            {
-                Track(byWhitelist, "白名单");
-                return _current;
             }
 
             if (_config.EnableAutoFallback && primaryMonitor != null)
