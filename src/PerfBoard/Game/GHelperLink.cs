@@ -72,6 +72,11 @@ namespace PerfBoard.Game
         /// <summary>待切换的目标模式；null=无变化。</summary>
         private TargetMode? _pending;
 
+        /// <summary>连续向同一个目标转发热键的次数，用来在热键丢失（发送了但 G-Helper 没切）时限次重试。</summary>
+        private TargetMode? _attemptTarget;
+        private int _attemptCount;
+        private const int MaxSendAttempts = 5;
+
         /// <summary>状态第一次变化的时间，用于防抖。</summary>
         private DateTime _pendingSince = DateTime.MinValue;
 
@@ -180,11 +185,22 @@ namespace PerfBoard.Game
             if (target == _appliedMode)
             {
                 _pending = null;
-                // 目标已经就是当前档位，无需发热键，恢复完成
-                if (_restoreMode != null && finalTarget == _restoreMode.Value)
+                // 已经和 G-Helper 实际档位一致才算恢复完成（必须是从 config.json 回读到的，
+                // 不能只看「刚发过键」就认为成功——热键偶尔会丢，见下面发送处的注释）。
+                if (_restoreMode != null && finalTarget == _restoreMode.Value && current == finalTarget)
+                {
                     _restoreMode = null;
+                    _attemptTarget = null;
+                    _attemptCount = 0;
+                }
                 if (!game && _restoreMode == null) _preGameMode = null;
                 return;
+            }
+
+            if (current == finalTarget)
+            {
+                _attemptTarget = null;
+                _attemptCount = 0;
             }
 
             if (_pending != target)
@@ -214,17 +230,47 @@ namespace PerfBoard.Game
                 return;
             }
 
+            // 同一个目标连续重发上限：热键若被系统/游戏退出瞬间吞掉，靠 config.json 回读
+            // 发现没切后隔 3 秒重发；超过 5 次就记一次警告并放弃本轮，避免刷屏。
+            if (_attemptTarget != finalTarget)
+            {
+                _attemptTarget = finalTarget;
+                _attemptCount = 0;
+            }
+            if (_attemptCount >= MaxSendAttempts)
+            {
+                if (_attemptCount == MaxSendAttempts)
+                {
+                    _attemptCount++;
+                    Log.Warn($"[G-Helper 联动] 连续发送 {MaxSendAttempts} 次仍未生效（目标：{ModeName(finalTarget)}），放弃本轮重试");
+                }
+                _pending = null;
+                _restoreMode = null;
+                if (!game) _preGameMode = null;
+                return;
+            }
+
             var label = game ? "游戏"
                 : _restoreMode != null ? "恢复进游戏前的档位"
                 : "供电基线";
+            _attemptCount++;
             SendMode(finalTarget, label);
             _appliedMode = finalTarget;
             _lastSent = DateTime.Now;
             _pending = null;
-            if (_restoreMode != null && finalTarget == _restoreMode.Value)
-                _restoreMode = null;
-            if (!game && _restoreMode == null) _preGameMode = null;
+            // 这里故意不清 _restoreMode：必须等下一轮从 G-Helper 的 config.json 读到
+            // performance_mode 真的变成目标档位（上面 current == finalTarget 分支）才清。
+            // 之前发完就清，21:22 那次 F17 被吞后恢复请求被忘掉，档位一直停在增强。
         }
+
+        private static string ModeName(TargetMode mode) => mode switch
+        {
+            TargetMode.Silent => "静音",
+            TargetMode.Balanced => "平衡",
+            TargetMode.Enhanced => "增强",
+            TargetMode.Custom3 => "冷静模式",
+            _ => mode.ToString()
+        };
 
         private PowerKind CurrentPower()
         {
@@ -374,6 +420,7 @@ namespace PerfBoard.Game
                 keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
                 keybd_event(VK_SHIFT, 0, 0, UIntPtr.Zero);
                 keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
+                Thread.Sleep(15);
                 keybd_event(functionKey, 0, 0, UIntPtr.Zero);
                 Thread.Sleep(60);
 
