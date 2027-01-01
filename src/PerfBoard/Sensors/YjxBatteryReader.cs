@@ -55,22 +55,22 @@ namespace PerfBoard.Sensors
             IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
 
         [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool WriteFile(IntPtr handle, byte[] buffer, uint bytesToWrite,
-            out uint bytesWritten, ref Overlapped overlapped);
+        private static extern bool WriteFile(IntPtr handle, IntPtr buffer, uint bytesToWrite,
+            out uint bytesWritten, IntPtr overlapped);
 
         [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool ReadFile(IntPtr handle, byte[] buffer, uint bytesToRead,
-            out uint bytesRead, ref Overlapped overlapped);
+        private static extern bool ReadFile(IntPtr handle, IntPtr buffer, uint bytesToRead,
+            out uint bytesRead, IntPtr overlapped);
 
         [DllImport("kernel32.dll")]
         private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
 
         [DllImport("kernel32.dll")]
-        private static extern bool GetOverlappedResult(IntPtr handle, ref Overlapped overlapped,
+        private static extern bool GetOverlappedResult(IntPtr handle, IntPtr overlapped,
             out uint bytesTransferred, bool wait);
 
-        [DllImport("kernel32.dll")]
-        private static extern bool CancelIo(IntPtr handle);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CancelIoEx(IntPtr handle, IntPtr overlapped);
 
         [DllImport("kernel32.dll")]
         private static extern bool CloseHandle(IntPtr handle);
@@ -109,6 +109,9 @@ namespace PerfBoard.Sensors
         [DllImport("hid.dll")]
         private static extern bool HidD_FreePreparsedData(IntPtr preparsedData);
 
+        // HIDP_CAPS 的完整布局：前 5 个 ushort + Reserved[17] + 后面还有 9 个 ushort。
+        // 之前只声明到 Reserved[17]，HidP_GetCaps 会写 62 字节进 44 字节的缓冲区，
+        // 多出来的 18 字节直接把相邻内存写坏。必须留足全部字段。
         [StructLayout(LayoutKind.Sequential)]
         private struct HidCaps
         {
@@ -117,9 +120,18 @@ namespace PerfBoard.Sensors
             public ushort InputReportByteLength;
             public ushort OutputReportByteLength;
             public ushort FeatureReportByteLength;
-            // 后面还有一堆字段，但我们只用前几个，分配足够空间即可
             [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)]
             public ushort[] Reserved;
+            public ushort NumberLinkCollectionNodes;
+            public ushort NumberInputButtonCaps;
+            public ushort NumberInputValueCaps;
+            public ushort NumberInputDataIndices;
+            public ushort NumberOutputButtonCaps;
+            public ushort NumberOutputValueCaps;
+            public ushort NumberOutputDataIndices;
+            public ushort NumberFeatureButtonCaps;
+            public ushort NumberFeatureValueCaps;
+            public ushort NumberFeatureDataIndices;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -182,23 +194,12 @@ namespace PerfBoard.Sensors
                 for (var attempt = 0; attempt < 4; attempt++)
                 {
                     // 写：HID interrupt OUT
-                    var wov = new Overlapped { EventHandle = CreateEvent(IntPtr.Zero, true, false, null) };
-                    bool wok = WriteFile(writeHandle, request, (uint)request.Length, out uint written, ref wov);
-                    if (!wok && Marshal.GetLastWin32Error() == ErrorIoPending &&
-                        WaitForSingleObject(wov.EventHandle, 500) == WaitObject0)
-                        wok = GetOverlappedResult(writeHandle, ref wov, out written, false);
-                    CloseHandle(wov.EventHandle);
-                    if (!wok) continue;
+                    if (!IoTransfer(writeHandle, true, request, 500, out _)) continue;
 
                     // 读：HID interrupt IN
-                    var rov = new Overlapped { EventHandle = CreateEvent(IntPtr.Zero, true, false, null) };
                     var buffer = new byte[TotalLength];
-                    bool rok = ReadFile(readHandle, buffer, (uint)buffer.Length, out uint read, ref rov);
-                    if (!rok && Marshal.GetLastWin32Error() == ErrorIoPending &&
-                        WaitForSingleObject(rov.EventHandle, 300) == WaitObject0)
-                        rok = GetOverlappedResult(readHandle, ref rov, out read, false);
-                    CloseHandle(rov.EventHandle);
-                    var reply = rok && read > 0 ? buffer.AsSpan(0, (int)read).ToArray() : null;
+                    var rok = IoTransfer(readHandle, false, buffer, 300, out var read);
+                    var reply = rok && read > 0 ? buffer.AsSpan(0, read).ToArray() : null;
                     if (reply == null || reply.Length < 11) continue;
 
                     // 回包：00 AA 30 ... —— 去掉报告号后判断 AA 30
@@ -219,49 +220,58 @@ namespace PerfBoard.Sensors
             return null;
         }
 
-        private static bool WriteInterrupt(IntPtr handle, byte[] data)
+        /// <summary>
+        /// 做一次 OVERLAPPED 的 HID 读写：在 I/O 真正结束（完成或取消）之前，
+        /// 数据缓冲区一直钉住、OVERLAPPED 结构一直有效。
+        ///
+        /// 之前直接把 byte[] + 栈上的 ref Overlapped 交给 ReadFile/WriteFile：
+        /// 一旦返回 ERROR_IO_PENDING，P/Invoke 结束就解除固定，超时后还会关掉事件、
+        /// 甚至数组被 GC 搬走；而鼠标休眠时不回报告，内核/HID 驱动很久之后才完成 I/O，
+        /// 把回包写回旧地址 —— 直接写坏托管堆（dump 里 InvalidMethodTable=1 /
+        /// ExecutionEngineException 80131506，崩点每次随机）。
+        /// 现在超时先 CancelIoEx，再 GetOverlappedResult(wait:true) 等内核确认结束，
+        /// 才允许释放 OVERLAPPED/事件/缓冲区。
+        /// </summary>
+        private static bool IoTransfer(IntPtr handle, bool isWrite, byte[] data, int timeoutMs, out int transferred)
         {
-            var overlapped = new Overlapped { EventHandle = CreateEvent(IntPtr.Zero, true, false, null) };
-            if (overlapped.EventHandle == IntPtr.Zero) return false;
+            transferred = 0;
+            var pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+            var eventHandle = CreateEvent(IntPtr.Zero, true, false, null);
+            var ovSize = Marshal.SizeOf<Overlapped>();
+            var ovPtr = Marshal.AllocHGlobal(ovSize);
             try
             {
-                uint written;
-                var ok = WriteFile(handle, data, (uint)data.Length, out written, ref overlapped);
+                if (eventHandle == IntPtr.Zero) return false;
+                for (var i = 0; i < ovSize; i++) Marshal.WriteByte(ovPtr, i, 0);
+                Marshal.StructureToPtr(new Overlapped { EventHandle = eventHandle }, ovPtr, false);
+
+                bool ok;
+                uint bytes;
+                var ptr = pin.AddrOfPinnedObject();
+                ok = isWrite
+                    ? WriteFile(handle, ptr, (uint)data.Length, out bytes, ovPtr)
+                    : ReadFile(handle, ptr, (uint)data.Length, out bytes, ovPtr);
+
                 if (!ok)
                 {
-                    // OVERLAPPED 写通常在 IO_PENDING 后完成，等事件再取结果
-                    if (WaitForSingleObject(overlapped.EventHandle, 500) == WaitObject0)
-                        ok = GetOverlappedResult(handle, ref overlapped, out written, false);
-                }
-                return ok && written == data.Length;
-            }
-            finally
-            {
-                CloseHandle(overlapped.EventHandle);
-            }
-        }
+                    var err = Marshal.GetLastWin32Error();
+                    if (err != ErrorIoPending) return false;
 
-        private static byte[]? ReadInterrupt(IntPtr handle, int length, int timeoutMs)
-        {
-            var overlapped = new Overlapped { EventHandle = CreateEvent(IntPtr.Zero, true, false, null) };
-            if (overlapped.EventHandle == IntPtr.Zero) return null;
-            try
-            {
-                var buffer = new byte[length];
-                uint read;
-                var ok = ReadFile(handle, buffer, (uint)length, out read, ref overlapped);
-                if (!ok && Marshal.GetLastWin32Error() == ErrorIoPending)
-                {
-                    if (WaitForSingleObject(overlapped.EventHandle, (uint)timeoutMs) == WaitObject0)
-                        ok = GetOverlappedResult(handle, ref overlapped, out read, false);
-                    else
-                        CancelIo(handle);
+                    // 等完成；超时就取消，然后无论完成还是取消都等到内核确认结束
+                    if (WaitForSingleObject(eventHandle, (uint)timeoutMs) != WaitObject0)
+                        CancelIoEx(handle, ovPtr);
+                    if (!GetOverlappedResult(handle, ovPtr, out bytes, true)) return false;
                 }
-                return ok && read > 0 ? buffer.AsSpan(0, (int)read).ToArray() : null;
+
+                transferred = (int)bytes;
+                return true;
             }
             finally
             {
-                CloseHandle(overlapped.EventHandle);
+                // 走到这里时 I/O 已确认结束，释放才安全
+                Marshal.FreeHGlobal(ovPtr);
+                if (eventHandle != IntPtr.Zero) CloseHandle(eventHandle);
+                pin.Free();
             }
         }
 
