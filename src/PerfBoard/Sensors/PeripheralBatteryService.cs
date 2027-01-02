@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using PerfBoard.Core;
 // 不再 using 任何 Windows.Devices.* (WinRT)。实测 WinRT 蓝牙调用在后台线程上
@@ -52,17 +54,33 @@ namespace PerfBoard.Sensors
         // MAC -> 上次成功读到的完整读数。PnP 属性偶发读空时整条回退，
         // 所以名字和类型也要留着，否则设备会突然变成一个没有名字的「蓝牙设备 xxxx」。
         private readonly Dictionary<string, PeripheralBatteryReading> _lastLevels = new();
-        private readonly YjxBatteryReader _yjx = new();               // 2.4G 公模鼠标（默认不轮询，见 Read24GMouseBattery）
+        private readonly YjxBatteryReader _yjx = new();               // 2.4G 公模鼠标（仅空闲时低频查询）
+        private PeripheralBatteryReading? _yjxCache;
+        private long _yjxCacheAtMs;
+        private int _yjxRunning;
+        private int? _loggedYjxPercent;
+        private long _lastYjxQueryMs = long.MinValue / 2;
+        private long _lastMouseActiveMs = Environment.TickCount64;
+        private int _cursorX, _cursorY;
+        private bool _hasCursor;
         private DateTime _lastAttempt = DateTime.MinValue;
         private string _lastNodeSignature = string.Empty;
         private bool _logged;
         private bool _reading;
 
+        /// <summary>鼠标至少这么久没动（光标没移动、鼠标键没按下）才允许发 2.4G 查询，避免打断正在传输的鼠标报告。</summary>
+        private static readonly TimeSpan YjxIdleBeforeQuery = TimeSpan.FromSeconds(10);
+        /// <summary>两次 2.4G 查询的最小间隔（低频）。</summary>
+        private static readonly TimeSpan YjxQueryInterval = TimeSpan.FromSeconds(60);
+        /// <summary>2.4G 缓存超过这么久没刷新过就不再显示，避免接收器拔掉后还挂着一台幽灵鼠标。</summary>
+        private static readonly TimeSpan YjxCacheTtl = TimeSpan.FromMinutes(30);
+
         /// <summary>
-        /// 是否轮询 2.4G 鼠标私有电量协议。默认关闭 —— 实测该查询会让接收器发出
-        /// 损坏的鼠标报告（指针跳动 / 误触右键），必须由用户显式开启。
+        /// 是否读取 2.4G 鼠标（YJX/EWEADN 公模接收器）私有电量协议。
+        /// 实测在鼠标活跃时查询会干扰接收器、产生损坏的鼠标报告（指针跳动 + 误右键），
+        /// 所以只允许在鼠标空闲 10 秒之后、且两次查询间隔不少于 60 秒时才发一帧。
         /// </summary>
-        public bool Read24GMouseBattery { get; set; }
+        public bool Read24GMouseBattery { get; set; } = true;
 
         /// <summary>
         /// 只返回缓存，绝不阻塞调用方（UI 线程）。到点了就后台启一次读取，读完后
@@ -74,6 +92,9 @@ namespace PerfBoard.Sensors
         /// </summary>
         public IReadOnlyList<PeripheralBatteryReading> Read()
         {
+            TrackMouseActivity();
+            MaybeStartYjxQuery();
+
             var signature = NodeSignature();
             lock (_gate)
             {
@@ -94,6 +115,107 @@ namespace PerfBoard.Sensors
                 return _cache.Where(b => !IsIgnored(b)).ToList();
             }
         }
+
+        /// <summary>在 UI 线程的每次 tick 调用：光标移动或任一鼠标键按下都算“活跃”。</summary>
+        private void TrackMouseActivity()
+        {
+            var now = Environment.TickCount64;
+            if (GetCursorPos(out var p))
+            {
+                if (!_hasCursor || p.X != _cursorX || p.Y != _cursorY)
+                {
+                    _cursorX = p.X;
+                    _cursorY = p.Y;
+                    _hasCursor = true;
+                    Interlocked.Exchange(ref _lastMouseActiveMs, now);
+                }
+            }
+
+            foreach (var vk in MouseButtons)
+            {
+                if ((GetAsyncKeyState(vk) & 0x8000) != 0)
+                {
+                    Interlocked.Exchange(ref _lastMouseActiveMs, now);
+                    break;
+                }
+            }
+        }
+
+        private static readonly int[] MouseButtons = { 0x01, 0x02, 0x04, 0x05, 0x06 };
+
+        /// <summary>
+        /// 只有“鼠标空闲 ≥10 秒”且“距上次查询 ≥60 秒”才在后台发一次 2.4G 电量查询。
+        /// 鼠标在动的时候绝不查——那正是接收器同时转发鼠标报告、最容易把报告搅坏的时机。
+        /// </summary>
+        private void MaybeStartYjxQuery()
+        {
+            if (!Read24GMouseBattery)
+            {
+                lock (_gate) _yjxCache = null;
+                return;
+            }
+
+            var now = Environment.TickCount64;
+            if (now - Interlocked.Read(ref _lastMouseActiveMs) < (long)YjxIdleBeforeQuery.TotalMilliseconds) return;
+            if (now - Interlocked.Read(ref _lastYjxQueryMs) < (long)YjxQueryInterval.TotalMilliseconds) return;
+            if (Interlocked.CompareExchange(ref _yjxRunning, 1, 0) != 0) return;
+
+            Interlocked.Exchange(ref _lastYjxQueryMs, now);
+            _ = Task.Run(RefreshYjx);
+        }
+
+        /// <summary>后台查一次 2.4G 鼠标电量，结果放缓存；不阻塞主刷新。</summary>
+        private void RefreshYjx()
+        {
+            try
+            {
+                foreach (var (name, percent, charging) in _yjx.Read())
+                {
+                    var reading = new PeripheralBatteryReading
+                    {
+                        Id = "yjx:" + name,
+                        Name = name,
+                        Percent = percent,
+                        Charging = charging,
+                        Source = "实时",
+                        Kind = "mouse",
+                        Via = "2.4G"
+                    };
+                    lock (_gate)
+                    {
+                        _yjxCache = reading;
+                        _yjxCacheAtMs = Environment.TickCount64;
+                    }
+                    if (_loggedYjxPercent != percent)
+                    {
+                        _loggedYjxPercent = percent;
+                        Log.Info($"外设电量：{name} {percent}%（空闲查询/2.4G）");
+                    }
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("外设电量 YJX 读取失败：" + ex.Message);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _yjxRunning, 0);
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Point
+        {
+            public int X;
+            public int Y;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetCursorPos(out Point point);
+
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
 
         /// <summary>更新忽略名单（设备名 / MAC 片段，忽略大小写）。</summary>
         public void SetIgnoreList(IReadOnlyList<string>? ignore)
@@ -239,28 +361,22 @@ namespace PerfBoard.Sensors
             // 4) YJX/EWEADN 公模 2.4G 鼠标（如某款公模鼠标 / VID_A8A5:PID_2255）。
             //    这类设备不报 GATT、也没有 PnP 电量属性，只能走它的私有 HID 协议。
             //    协议来自 MIT 项目公开文档，本实现独立编写，无外部依赖。
+            // 4) 2.4G 鼠标（YJX/EWEADN 公模）：绝不在这里同步查询 —— 实测鼠标正在
+            //    上报时往同一接收器插厂商命令会搅坏鼠标报告（指针跳动 + 误右键）。
+            //    只取 MaybeStartYjxQuery() 在鼠标空闲 10 秒后、至多 60 秒一次查到的缓存。
             if (Read24GMouseBattery)
             {
-                try
+                PeripheralBatteryReading? cachedYjx;
+                long cachedAt;
+                lock (_gate)
                 {
-                    foreach (var (name, percent, charging) in _yjx.Read())
-                    {
-                        if (result.Values.Any(r => r.Name == name)) continue;
-                        result["yjx:" + name] = new PeripheralBatteryReading
-                        {
-                            Id = "yjx:" + name,
-                            Name = name,
-                            Percent = percent,
-                            Source = "实时",
-                            Kind = "mouse",
-                            Via = "2.4G"
-                        };
-                    }
+                    cachedYjx = _yjxCache;
+                    cachedAt = _yjxCacheAtMs;
                 }
-                catch (Exception ex)
-                {
-                    Log.Warn("外设电量 YJX 读取失败：" + ex.Message);
-                }
+                if (cachedYjx != null &&
+                    Environment.TickCount64 - cachedAt <= (long)YjxCacheTtl.TotalMilliseconds &&
+                    !result.Values.Any(r => r.Name == cachedYjx.Name))
+                    result[cachedYjx.Id] = cachedYjx;
             }
 
             // 保留上次成功读到的值：PnP 属性偶发为空，但设备真连着时不能突然消失。

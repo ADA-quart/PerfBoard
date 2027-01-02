@@ -184,10 +184,11 @@ namespace PerfBoard.Sensors
 
             try
             {
-                // 请求帧：报告号 00 + 55 30 A5 0B 2E 01 01 01 + 补零
+                // 请求帧：报告号 00 + 55 30 A5 0B 2E 01 01 00 + 补零
+                // 普通 55/AA 帧（非 EWEADN 的 F0 帧）第 8 字节是 00；之前写的 01 是 F0 版格式。
                 var request = new byte[TotalLength];
                 request[0] = (byte)ReportId;
-                var body = new byte[] { 0x55, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01, 0x01 };
+                var body = new byte[] { 0x55, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01, 0x00 };
                 Array.Copy(body, 0, request, 1, body.Length);
 
                 // 鼠标休眠时不回应，重试几次
