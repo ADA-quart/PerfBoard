@@ -55,6 +55,7 @@ namespace PerfBoard
 
             _hardware = new HardwareMonitorService();
             _hardware.SetPeripheralIgnoreList(_config.PeripheralIgnoreList);
+            _hardware.SetYjxBatteryEnabled(_config.Read24GMouseBattery);
             try
             {
                 _hardware.Open();
@@ -216,6 +217,7 @@ namespace PerfBoard
             _detector.Reset();
             _tray?.RefreshAutostartState();
             _hardware.SetPeripheralIgnoreList(_config.PeripheralIgnoreList);
+            _hardware.SetYjxBatteryEnabled(_config.Read24GMouseBattery);
             Log.Info("配置已更新");
         }
 

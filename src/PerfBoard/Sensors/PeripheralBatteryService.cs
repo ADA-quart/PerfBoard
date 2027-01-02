@@ -52,11 +52,17 @@ namespace PerfBoard.Sensors
         // MAC -> 上次成功读到的完整读数。PnP 属性偶发读空时整条回退，
         // 所以名字和类型也要留着，否则设备会突然变成一个没有名字的「蓝牙设备 xxxx」。
         private readonly Dictionary<string, PeripheralBatteryReading> _lastLevels = new();
-        private readonly YjxBatteryReader _yjx = new();               // 2.4G 公模鼠标
+        private readonly YjxBatteryReader _yjx = new();               // 2.4G 公模鼠标（默认不轮询，见 Read24GMouseBattery）
         private DateTime _lastAttempt = DateTime.MinValue;
         private string _lastNodeSignature = string.Empty;
         private bool _logged;
         private bool _reading;
+
+        /// <summary>
+        /// 是否轮询 2.4G 鼠标私有电量协议。默认关闭 —— 实测该查询会让接收器发出
+        /// 损坏的鼠标报告（指针跳动 / 误触右键），必须由用户显式开启。
+        /// </summary>
+        public bool Read24GMouseBattery { get; set; }
 
         /// <summary>
         /// 只返回缓存，绝不阻塞调用方（UI 线程）。到点了就后台启一次读取，读完后
@@ -233,25 +239,28 @@ namespace PerfBoard.Sensors
             // 4) YJX/EWEADN 公模 2.4G 鼠标（如某款公模鼠标 / VID_A8A5:PID_2255）。
             //    这类设备不报 GATT、也没有 PnP 电量属性，只能走它的私有 HID 协议。
             //    协议来自 MIT 项目公开文档，本实现独立编写，无外部依赖。
-            try
+            if (Read24GMouseBattery)
             {
-                foreach (var (name, percent, charging) in _yjx.Read())
+                try
                 {
-                    if (result.Values.Any(r => r.Name == name)) continue;
-                    result["yjx:" + name] = new PeripheralBatteryReading
+                    foreach (var (name, percent, charging) in _yjx.Read())
                     {
-                        Id = "yjx:" + name,
-                        Name = name,
-                        Percent = percent,
-                        Source = "实时",
-                        Kind = "mouse",
-                        Via = "2.4G"
-                    };
+                        if (result.Values.Any(r => r.Name == name)) continue;
+                        result["yjx:" + name] = new PeripheralBatteryReading
+                        {
+                            Id = "yjx:" + name,
+                            Name = name,
+                            Percent = percent,
+                            Source = "实时",
+                            Kind = "mouse",
+                            Via = "2.4G"
+                        };
+                    }
                 }
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("外设电量 YJX 读取失败：" + ex.Message);
+                catch (Exception ex)
+                {
+                    Log.Warn("外设电量 YJX 读取失败：" + ex.Message);
+                }
             }
 
             // 保留上次成功读到的值：PnP 属性偶发为空，但设备真连着时不能突然消失。

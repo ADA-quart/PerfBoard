@@ -45,6 +45,14 @@ namespace PerfBoard.Core
         public bool ShowPeripherals { get; set; } = true;
 
         /// <summary>
+        /// 是否轮询 2.4G 鼠标（YJX/EWEADN 公模接收器）的私有电量协议。
+        /// 默认关闭：实测该查询会干扰接收器固件，导致同一时刻鼠标发出损坏的 HID 报告
+        /// （表现为指针突然跳动 + 误触右键，inputwatch 抓到 R_DOWN 与 2056px 位移同一报告）。
+        /// 仅在用户明确愿意承担该风险时开启。
+        /// </summary>
+        public bool Read24GMouseBattery { get; set; }
+
+        /// <summary>
         /// 外设忽略名单：设备名或 MAC 的片段，命中的设备不显示电量。
         /// 自动过滤（IsConnected）已能挡掉绝大多数断开的残留，但个别设备的连接属性读不到时
         /// 可能仍挂在面板上；这里让用户可以手动把不想看的那一两台藏掉。

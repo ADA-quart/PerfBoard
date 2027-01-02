@@ -50,6 +50,7 @@ namespace PerfBoard.Ui
             ShowNetworkCheck.IsChecked = _config.ShowNetwork;
             ShowFanBatteryCheck.IsChecked = _config.ShowFanBattery;
             ShowPeripheralsCheck.IsChecked = _config.ShowPeripherals;
+            Read24GMouseCheck.IsChecked = _config.Read24GMouseBattery;
             PeripheralIgnoreBox.Text = string.Join(Environment.NewLine, _config.PeripheralIgnoreList);
             GHelperBoostCheck.IsChecked = _config.GHelperGameBoost;
             GHelperBoostOnUsbcCheck.IsChecked = _config.GHelperBoostOnUsbc;
@@ -164,6 +165,7 @@ namespace PerfBoard.Ui
             _config.ShowNetwork = ShowNetworkCheck.IsChecked == true;
             _config.ShowFanBattery = ShowFanBatteryCheck.IsChecked == true;
             _config.ShowPeripherals = ShowPeripheralsCheck.IsChecked == true;
+            _config.Read24GMouseBattery = Read24GMouseCheck.IsChecked == true;
             _config.PeripheralIgnoreList = SplitLines(PeripheralIgnoreBox.Text);
             _config.GHelperGameBoost = GHelperBoostCheck.IsChecked == true;
             _config.GHelperBoostOnUsbc = GHelperBoostOnUsbcCheck.IsChecked == true;

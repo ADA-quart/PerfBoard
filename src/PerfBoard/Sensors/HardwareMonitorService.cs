@@ -159,6 +159,11 @@ namespace PerfBoard.Sensors
         public void SetPeripheralIgnoreList(IReadOnlyList<string>? ignore) =>
             _peripherals.SetIgnoreList(ignore);
 
+        /// <summary>
+        /// 是否轮询 2.4G 鼠标私有电量协议（默认关闭：会干扰接收器导致鼠标跳动/误右键）。
+        /// </summary>
+        public void SetYjxBatteryEnabled(bool enabled) => _peripherals.Read24GMouseBattery = enabled;
+
         public void DumpToLog()
         {
             Log.Info("---- 枚举可用值 ----");
