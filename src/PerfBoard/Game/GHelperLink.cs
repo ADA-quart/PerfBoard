@@ -77,6 +77,16 @@ namespace PerfBoard.Game
         private int _attemptCount;
         private const int MaxSendAttempts = 5;
 
+        /// <summary>上一次从 config.json 读到的模式，用来识别「用户手动切档」这个外部变化。</summary>
+        private TargetMode? _lastConfigMode;
+
+        /// <summary>
+        /// 本局游戏中用户手动切到的档位。非 null 时不再按「供电+游戏」强行抢档：
+        /// 用户 02:13:07 手动切增强 → 02:13:13 被我们发 F16 拉回静音，来回打架。
+        /// 游戏结束 / 重新进游戏 / 插拔电时清空。
+        /// </summary>
+        private TargetMode? _manualMode;
+
         /// <summary>状态第一次变化的时间，用于防抖。</summary>
         private DateTime _pendingSince = DateTime.MinValue;
 
@@ -118,7 +128,23 @@ namespace PerfBoard.Game
 
             // 用户可能在 G-Helper 里手动改过模式，读配置文件同步一下，别拿旧状态判断。
             var current = ReadCurrentMode();
-            if (current != null) _appliedMode = current;
+            if (current != null)
+            {
+                // 我们自己发的热键生效也会让 config 变化，但那时 current == _appliedMode；
+                // 配置变成既不是上次读到的、也不是我们刚发的档位 = 用户手动切的。
+                var manualChange = _lastConfigMode != null
+                                   && current != _lastConfigMode
+                                   && current != _appliedMode;
+                if (manualChange)
+                {
+                    _pending = null;
+                    _attemptTarget = null;
+                    _attemptCount = 0;
+                    if (game) _manualMode = current;
+                }
+                _lastConfigMode = current;
+                _appliedMode = current;
+            }
 
             // 供电变化是一个"边沿事件"：只有刚插拔电源时才按基线切一次。
             // 之前每帧都把 target 算成供电基线，导致用户在 G-Helper 里手动切的任何档位，
@@ -132,9 +158,13 @@ namespace PerfBoard.Game
             {
                 _preGameMode = _appliedMode;
                 _restoreMode = null;
+                _manualMode = null;
             }
             var gameJustEnded = !game && _gameActive;
             _gameActive = game;
+
+            // 插拔电后重新按供电规则来；游戏结束也清掉游戏内手动档
+            if (powerChanged || gameJustEnded) _manualMode = null;
 
             // 游戏刚结束：把恢复目标锁住，跨过防抖窗口直到真正发出去。
             // 之前只用 gameJustEnded 那一帧设 target，下一帧就被 else 分支清掉 pending，
@@ -145,8 +175,8 @@ namespace PerfBoard.Game
             TargetMode? target;
             if (game)
             {
-                // 游戏中：按供电算游戏档
-                target = TargetFor(power, true);
+                // 游戏中：默认按供电算游戏档；但用户手动切过档就尊重用户，不再抢回自动档
+                target = _manualMode ?? TargetFor(power, true);
             }
             else if (_restoreMode != null)
             {
